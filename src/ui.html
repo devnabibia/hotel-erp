@@ -292,7 +292,21 @@ async function load(){
       fields.forEach(n=>{const val=f.elements[n].value.trim();if(path.includes('{'+n+'}'))p=p.replace('{'+n+'}',val);
         else if(val!=='')body[n]=NUM.test(n)?Number(val):val});
       if(method==='PRINT')printDoc(p);else act(p,method||'POST',(method||'POST')==='GET'?undefined:body)};
-    $('forms').appendChild(f)});
+    $('forms').appendChild(f);
+    if(cur==='Bookings'&&label==='Book room'){
+      Promise.all([api('/guests'),api('/rooms')]).then(([guests,rooms])=>{
+        if(cur!=='Bookings')return;
+        const guest=f.elements.guest_id,room=f.elements.room_id;
+        const gs=document.createElement('select');gs.name='guest_id';gs.required=true;
+        gs.innerHTML='<option value="">Select guest</option>';
+        guests.forEach(g=>{const op=document.createElement('option');op.value=g.id;op.textContent=g.name+(g.phone?' · '+g.phone:'');gs.appendChild(op)});
+        const rs=document.createElement('select');rs.name='room_id';rs.required=true;
+        rs.innerHTML='<option value="">Select room</option>';
+        rooms.forEach(r=>{const op=document.createElement('option');op.value=r.id;op.textContent='Room '+r.number+' · '+r.kind+' · '+KES(r.rate_cents)+'/night ('+r.status+')';rs.appendChild(op)});
+        guest.replaceWith(gs);room.replaceWith(rs);
+      }).catch(e=>say('Could not load guest and room lists: '+e.message,1));
+    }
+  });
   if(v.get){try{const tab=cur,d=await api(v.get);if(tab!==cur)return;if(tab==='Rooms')drawRooms(d);else if(tab==='Dashboard')stats(d);else show(d)}catch(e){say(e.message,1)}}else{$('out').textContent='Use a form above.'}
 }
 $('nav').onclick=e=>{const g=e.target.dataset.group;if(g)setGroup(g)};
