@@ -89,6 +89,9 @@ grey = checked out. Hover a shaded cell for guest and dates. The checkout day
 shows as free because the room can be sold again that night. Front desk and
 admin can use it.
 
+## Expenses (admin)
+Record costs such as utilities, laundry, repairs, supplies and transport. Each entry stores a category, description, amount, date and payment method. Expenses are included in revenue reports as total expenses and net after expenses, and can be exported as CSV.
+
 ## Reports and exports (admin)
 - **Reports tab -> Sales and occupancy:** pick `from` (included) and `to`
   (excluded), e.g. 2026-12-01 to 2027-01-01 for December. Shows room nights
@@ -96,7 +99,7 @@ admin can use it.
   cash / card / M-Pesa. Room revenue counts each night in the period, so a stay
   that crosses a month end is split correctly.
 - **Export tab:** CSV downloads (bookings, payments, orders, guests, menu,
-  stock, M-Pesa requests, payslips, audit log) for your accountant. Text that
+  stock, M-Pesa requests, payslips, expenses, audit log) for your accountant. Text that
   starts with `=`, `+`, `-` or `@` is prefixed with `'` so spreadsheets don't
   run it as a formula.
 
