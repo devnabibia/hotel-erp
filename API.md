@@ -98,3 +98,12 @@ chart, today, dashboard, payments, mpesa, card. `waiter` orders, payments, mpesa
     TOKEN=$(curl -s localhost:3000/login -H 'content-type: application/json' \
       -d '{"name":"admin","password":"..."}' | jq -r .token)
     curl -s localhost:3000/availability?from=2026-12-24\&to=2026-12-27 -H "x-api-key: $TOKEN"
+
+## Rooms, stay changes and purchasing
+| Endpoint | Body | Notes |
+|---|---|---|
+| `POST /rooms/:id` | `{"number","kind","rate_cents"}` | admin only; existing bookings keep their rate |
+| `POST /bookings/:id/change` | `{"room_id?","check_out?"}` | extend, shorten or move; keeps the booked rate |
+| `GET`/`POST /suppliers` | `{"name","phone?"}` | admin only |
+| `GET`/`POST /purchases` | `{"supplier_id","stock_item_id","qty","cost_cents"}` | admin only |
+| `POST /purchases/:id/receive` or `/cancel` | | receiving adds stock and records a `supplies` expense |

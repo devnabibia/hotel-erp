@@ -146,6 +146,13 @@ CREATE TABLE IF NOT EXISTS payslips(
   month TEXT NOT NULL, gross_cents INTEGER NOT NULL,
   deductions_cents INTEGER NOT NULL, net_cents INTEGER NOT NULL,
   UNIQUE(staff_id, month));
+CREATE TABLE IF NOT EXISTS suppliers(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, phone TEXT);
+CREATE TABLE IF NOT EXISTS purchase_orders(
+  id INTEGER PRIMARY KEY, supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
+  stock_item_id INTEGER NOT NULL REFERENCES stock_items(id),
+  qty REAL NOT NULL CHECK(qty > 0), cost_cents INTEGER NOT NULL CHECK(cost_cents >= 0),
+  status TEXT NOT NULL DEFAULT 'ordered', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS expenses(
   id INTEGER PRIMARY KEY, category TEXT NOT NULL, description TEXT NOT NULL,
   amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
@@ -161,6 +168,17 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
     if has_notes == 0 {
         c.execute_batch("ALTER TABLE guests ADD COLUMN notes TEXT")?;
     }
+    let has_rate: i64 = c.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('bookings') WHERE name='rate_cents'", [], |r| r.get(0))?;
+    if has_rate == 0 {
+        // Existing bookings can only be given the room's rate as it is now.
+        c.execute_batch("BEGIN; ALTER TABLE bookings ADD COLUMN rate_cents INTEGER;
+            UPDATE bookings SET rate_cents=(SELECT rate_cents FROM rooms WHERE id=room_id); COMMIT;")?;
+    }
+    c.execute_batch("CREATE TRIGGER IF NOT EXISTS booking_rate AFTER INSERT ON bookings
+        WHEN NEW.rate_cents IS NULL BEGIN
+          UPDATE bookings SET rate_cents=(SELECT rate_cents FROM rooms WHERE id=NEW.room_id) WHERE id=NEW.id;
+        END;")?;
     Ok(())
 }
 
@@ -265,7 +283,7 @@ async fn guest_profile(State(db): State<Db>, Path(id): Path<i64>) -> Res {
         &c,
         "SELECT b.id AS booking_id, r.number AS room, b.check_in, b.check_out, b.status,
                 MAX(1, CAST(julianday(b.check_out) - julianday(b.check_in) AS INTEGER)) AS nights,
-                r.rate_cents,
+                b.rate_cents,
                 (SELECT COALESCE(SUM(oi.qty * oi.unit_price_cents),0) FROM orders o
                    JOIN order_items oi ON oi.order_id=o.id WHERE o.booking_id=b.id) AS restaurant_cents,
                 (SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE booking_id=b.id) AS paid_cents
@@ -314,6 +332,105 @@ async fn update_guest(State(db): State<Db>, Path(id): Path<i64>, Json(b): Json<G
 #[derive(Deserialize)]
 struct GuestEdit { name: String, phone: Option<String>, email: Option<String>, notes: Option<String> }
 
+async fn update_room(State(db): State<Db>, Path(id): Path<i64>, Json(b): Json<NewRoom>) -> Res {
+    if b.number.trim().is_empty() || b.kind.trim().is_empty() || b.rate_cents < 0 {
+        return Err(bad("number, kind and a rate of 0 or more are required"));
+    }
+    let c = db.lock().unwrap();
+    let n = c.execute("UPDATE rooms SET number=?1, kind=?2, rate_cents=?3 WHERE id=?4",
+        params![b.number.trim(), b.kind.trim(), b.rate_cents, id])?;
+    if n == 0 { return Err(rusqlite::Error::QueryReturnedNoRows.into()); }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct StayChange { room_id: Option<i64>, check_out: Option<String> }
+
+/// Extend or shorten a stay, and/or move it to another room. The agreed nightly rate is kept.
+async fn change_stay(State(db): State<Db>, Path(id): Path<i64>, Json(b): Json<StayChange>) -> Res {
+    let c = db.lock().unwrap();
+    let tx = c.unchecked_transaction()?;
+    let (status, old_room, check_in, old_out): (String, i64, String, String) = tx.query_row(
+        "SELECT status, room_id, check_in, check_out FROM bookings WHERE id=?1", [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    if status != "reserved" && status != "checked_in" {
+        return Err(bad("only reserved or checked-in stays can be changed"));
+    }
+    let room = b.room_id.unwrap_or(old_room);
+    let out = b.check_out.unwrap_or(old_out);
+    let valid: bool = tx.query_row("SELECT COALESCE(date(?1)=?1 AND ?1 > ?2, 0)", params![out, check_in], |r| r.get(0))?;
+    if !valid { return Err(bad("check_out must be a date (YYYY-MM-DD) after check_in")); }
+    let clash: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM bookings WHERE id<>?1 AND room_id=?2 AND status IN ('reserved','checked_in')
+           AND check_in < ?4 AND check_out > ?3",
+        params![id, room, check_in, out], |r| r.get(0))?;
+    if clash > 0 {
+        return Err(AppError(StatusCode::CONFLICT, "room is not available for those dates".into()));
+    }
+    if room != old_room && status == "checked_in" {
+        if status_of(&tx, "rooms", room)? != "available" {
+            return Err(bad("the new room is not free and clean"));
+        }
+        tx.execute("UPDATE rooms SET status='occupied' WHERE id=?1", [room])?;
+        tx.execute("UPDATE rooms SET status='cleaning' WHERE id=?1", [old_room])?;
+        tx.execute("INSERT INTO housekeeping_tasks(room_id) VALUES(?1)", [old_room])?;
+    }
+    tx.execute("UPDATE bookings SET room_id=?1, check_out=?2 WHERE id=?3", params![room, out, id])?;
+    tx.commit()?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- suppliers and purchase orders ----------
+#[derive(Deserialize)]
+struct NewSupplier { name: String, phone: Option<String> }
+#[derive(Deserialize)]
+struct NewPurchase { supplier_id: i64, stock_item_id: i64, qty: f64, cost_cents: i64 }
+
+async fn create_supplier(State(db): State<Db>, Json(b): Json<NewSupplier>) -> Res {
+    if b.name.trim().is_empty() { return Err(bad("name is required")); }
+    let c = db.lock().unwrap();
+    c.execute("INSERT INTO suppliers(name,phone) VALUES(?1,?2)", params![b.name.trim(), b.phone])?;
+    Ok(Json(json!({ "id": c.last_insert_rowid() })))
+}
+
+async fn list_suppliers(State(db): State<Db>) -> Res {
+    let c = db.lock().unwrap();
+    Ok(Json(json!(rows(&c, "SELECT * FROM suppliers ORDER BY name", &[])?)))
+}
+
+async fn create_purchase(State(db): State<Db>, Json(b): Json<NewPurchase>) -> Res {
+    if b.qty <= 0.0 || b.cost_cents < 0 { return Err(bad("qty must be positive and cost not negative")); }
+    let c = db.lock().unwrap();
+    c.execute("INSERT INTO purchase_orders(supplier_id,stock_item_id,qty,cost_cents) VALUES(?1,?2,?3,?4)",
+        params![b.supplier_id, b.stock_item_id, b.qty, b.cost_cents])?;
+    Ok(Json(json!({ "id": c.last_insert_rowid() })))
+}
+
+async fn list_purchases(State(db): State<Db>) -> Res {
+    let c = db.lock().unwrap();
+    Ok(Json(json!(rows(&c, "SELECT p.id, s.name AS supplier, i.name AS item, p.qty, i.unit, p.cost_cents, p.status, p.created_at
+        FROM purchase_orders p JOIN suppliers s ON s.id=p.supplier_id JOIN stock_items i ON i.id=p.stock_item_id
+        ORDER BY p.id DESC", &[])?)))
+}
+
+/// Receiving adds the stock and records the cost as an expense; each order closes only once.
+async fn close_purchase(State(db): State<Db>, Path((id, action)): Path<(i64, String)>) -> Res {
+    let status = match action.as_str() { "receive" => "received", "cancel" => "cancelled", _ => return Err(bad("unknown action")) };
+    let c = db.lock().unwrap();
+    let tx = c.unchecked_transaction()?;
+    if tx.execute("UPDATE purchase_orders SET status=?1 WHERE id=?2 AND status='ordered'", params![status, id])? == 0 {
+        return Err(bad("purchase order not found or already closed"));
+    }
+    if status == "received" {
+        tx.execute("UPDATE stock_items SET qty = qty + (SELECT qty FROM purchase_orders WHERE id=?1)
+            WHERE id=(SELECT stock_item_id FROM purchase_orders WHERE id=?1)", [id])?;
+        tx.execute("INSERT INTO expenses(category,description,amount_cents)
+            SELECT 'supplies', 'Purchase order #' || id, cost_cents FROM purchase_orders WHERE id=?1 AND cost_cents > 0", [id])?;
+    }
+    tx.commit()?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 // ---------- bookings ----------
 #[derive(Deserialize)]
 struct NewBooking { guest_id: i64, room_id: i64, check_in: String, check_out: String }
@@ -343,7 +460,7 @@ async fn create_booking(State(db): State<Db>, Json(b): Json<NewBooking>) -> Res 
 async fn list_bookings(State(db): State<Db>) -> Res {
     let c = db.lock().unwrap();
     let sql = "SELECT b.id, g.name AS guest, g.phone, r.number AS room, r.kind AS room_type,
-                      r.rate_cents, b.check_in, b.check_out,
+                      b.rate_cents, b.check_in, b.check_out,
                       CAST(julianday(b.check_out)-julianday(b.check_in) AS INTEGER) AS nights,
                       b.status
                FROM bookings b JOIN guests g ON g.id=b.guest_id JOIN rooms r ON r.id=b.room_id
@@ -402,7 +519,7 @@ async fn cancel_booking(State(db): State<Db>, Path(id): Path<i64>) -> Res {
 async fn invoice(State(db): State<Db>, Path(id): Path<i64>) -> Res {
     let c = db.lock().unwrap();
     let (nights, rate): (i64, i64) = c.query_row(
-        "SELECT MAX(1, CAST(julianday(b.check_out) - julianday(b.check_in) AS INTEGER)), r.rate_cents
+        "SELECT MAX(1, CAST(julianday(b.check_out) - julianday(b.check_in) AS INTEGER)), b.rate_cents
          FROM bookings b JOIN rooms r ON r.id=b.room_id WHERE b.id=?1",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -701,7 +818,9 @@ async fn auth(State(db): State<Db>, req: Request, next: Next) -> Result<Response
         "waiter" => starts(&["/orders", "/payments", "/mpesa", "/card", "/kitchen"]) || (starts(&["/menu"]) && req.method() == Method::GET),
         _ => false,
     };
-    if !allowed {
+    // Changing a room's details or price is for admins only.
+    let room_edit = req.method() == Method::POST && path.starts_with("/rooms/") && !path.ends_with("/ready");
+    if !allowed || (room_edit && role != "admin") {
         return Err(AppError(StatusCode::FORBIDDEN, format!("role '{role}' cannot access {path}")));
     }
     let method = req.method().clone();
@@ -847,7 +966,7 @@ async fn list_expenses(State(db): State<Db>) -> Res {
 async fn revenue_report(State(db): State<Db>) -> Res {
     let c = db.lock().unwrap();
     let room: i64 = c.query_row(
-        "SELECT COALESCE(SUM(MAX(1, CAST(julianday(b.check_out)-julianday(b.check_in) AS INTEGER)) * r.rate_cents),0)
+        "SELECT COALESCE(SUM(MAX(1, CAST(julianday(b.check_out)-julianday(b.check_in) AS INTEGER)) * b.rate_cents),0)
          FROM bookings b JOIN rooms r ON r.id=b.room_id WHERE b.status='checked_out'",
         [],
         |r| r.get(0),
@@ -1697,7 +1816,7 @@ async fn summary(State(db): State<Db>, Query(q): Query<Range>) -> Res {
     )?;
     let room_revenue: f64 = c.query_row(
         &format!(
-            "SELECT COALESCE(SUM({overlap} * r.rate_cents),0) FROM bookings b
+            "SELECT COALESCE(SUM({overlap} * b.rate_cents),0) FROM bookings b
              JOIN rooms r ON r.id=b.room_id WHERE b.status IN ('checked_in','checked_out')"
         ),
         params![q.from, q.to],
@@ -1838,6 +1957,11 @@ async fn main() {
     let app = Router::new()
         .route("/rooms", post(create_room).get(list_rooms))
         .route("/rooms/:id/ready", post(room_ready))
+        .route("/rooms/:id", post(update_room))
+        .route("/bookings/:id/change", post(change_stay))
+        .route("/suppliers", post(create_supplier).get(list_suppliers))
+        .route("/purchases", post(create_purchase).get(list_purchases))
+        .route("/purchases/:id/:action", post(close_purchase))
         .route("/guests", post(create_guest).get(list_guests))
         .route("/guests/:id", get(guest_profile).post(update_guest))
         .route("/bookings", post(create_booking).get(list_bookings))
@@ -1903,6 +2027,7 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         c.execute_batch(SCHEMA).unwrap();
+        migrate(&c).unwrap();
         Arc::new(Mutex::new(c))
     }
 
@@ -2196,9 +2321,36 @@ mod tests {
     #[test]
     fn migrate_adds_guest_notes_once() {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch("CREATE TABLE guests(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, email TEXT)").unwrap();
+        c.execute_batch("CREATE TABLE guests(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, email TEXT);
+            CREATE TABLE rooms(id INTEGER PRIMARY KEY, rate_cents INTEGER); CREATE TABLE bookings(id INTEGER PRIMARY KEY, room_id INTEGER);
+            INSERT INTO rooms VALUES(1,500); INSERT INTO bookings VALUES(1,1);").unwrap();
         migrate(&c).unwrap();
         migrate(&c).unwrap();
         c.execute("INSERT INTO guests(name,notes) VALUES('A','n')", []).unwrap();
+    }
+
+    #[tokio::test]
+    async fn rate_is_locked_stays_move_and_purchases_receive_once() {
+        let db = test_db();
+        let (room, guest) = setup_room_and_guest(&db).await;
+        let b = val(create_booking(State(db.clone()), Json(booking(guest, room))).await)["id"].as_i64().unwrap();
+        val(update_room(State(db.clone()), Path(room), Json(NewRoom { number: "101".into(), kind: "double".into(), rate_cents: 20_000 })).await);
+        assert_eq!(val(invoice(State(db.clone()), Path(b)).await)["grand_total_cents"], 30_000);
+
+        let other = val(create_room(State(db.clone()), Json(NewRoom { number: "102".into(), kind: "double".into(), rate_cents: 90_000 })).await)["id"].as_i64().unwrap();
+        val(check_in(State(db.clone()), Path(b)).await);
+        val(change_stay(State(db.clone()), Path(b), Json(StayChange { room_id: Some(other), check_out: Some("2026-12-28".into()) })).await);
+        assert_eq!(val(invoice(State(db.clone()), Path(b)).await)["grand_total_cents"], 40_000);
+        assert_eq!(status_of(&db.lock().unwrap(), "rooms", room).unwrap(), "cleaning");
+        assert!(change_stay(State(db.clone()), Path(b), Json(StayChange { room_id: None, check_out: Some("2026-12-24".into()) })).await.is_err());
+
+        db.lock().unwrap().execute("INSERT INTO stock_items(name,unit) VALUES('Rice','kg')", []).unwrap();
+        let sup = val(create_supplier(State(db.clone()), Json(NewSupplier { name: "Lake Traders".into(), phone: None })).await)["id"].as_i64().unwrap();
+        let po = val(create_purchase(State(db.clone()), Json(NewPurchase { supplier_id: sup, stock_item_id: 1, qty: 5.0, cost_cents: 900 })).await)["id"].as_i64().unwrap();
+        val(close_purchase(State(db.clone()), Path((po, "receive".into()))).await);
+        assert!(close_purchase(State(db.clone()), Path((po, "receive".into()))).await.is_err());
+        let c = db.lock().unwrap();
+        let (qty, spent): (f64, i64) = c.query_row("SELECT (SELECT qty FROM stock_items), (SELECT SUM(amount_cents) FROM expenses)", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((qty, spent), (5.0, 900));
     }
 }
