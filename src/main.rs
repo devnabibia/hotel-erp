@@ -193,6 +193,10 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
         c.execute_batch("BEGIN; ALTER TABLE bookings ADD COLUMN rate_cents INTEGER;
             UPDATE bookings SET rate_cents=(SELECT rate_cents FROM rooms WHERE id=room_id); COMMIT;")?;
     }
+    for (table, col, def) in [("users", "active", "INTEGER NOT NULL DEFAULT 1"), ("login_failures", "source", "TEXT NOT NULL DEFAULT ''")] {
+        let n: i64 = c.query_row(&format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name='{col}'"), [], |r| r.get(0))?;
+        if n == 0 { c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"))?; }
+    }
     c.execute_batch("CREATE TRIGGER IF NOT EXISTS booking_rate AFTER INSERT ON bookings
         WHEN NEW.rate_cents IS NULL BEGIN
           UPDATE bookings SET rate_cents=(SELECT rate_cents FROM rooms WHERE id=NEW.room_id) WHERE id=NEW.id;
@@ -450,6 +454,33 @@ async fn close_purchase(State(db): State<Db>, Path((id, action)): Path<(i64, Str
     }
     tx.commit()?;
     Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- account controls (admin) ----------
+#[derive(Deserialize)]
+struct Active { active: i64 }
+
+async fn set_active(State(db): State<Db>, Path(id): Path<i64>, Json(b): Json<Active>) -> Res {
+    let c = db.lock().unwrap();
+    if b.active == 0 {
+        let others: i64 = c.query_row("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND id<>?1", [id], |r| r.get(0))?;
+        if others == 0 { return Err(bad("cannot disable the only active admin")); }
+    }
+    if c.execute("UPDATE users SET active=?1 WHERE id=?2", params![(b.active != 0) as i64, id])? == 0 {
+        return Err(rusqlite::Error::QueryReturnedNoRows.into());
+    }
+    c.execute("DELETE FROM sessions WHERE user_id=?1", [id])?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Replace a user's API key; the old one stops working at once.
+async fn new_api_key(State(db): State<Db>, Path(id): Path<i64>) -> Res {
+    let key = new_key();
+    let c = db.lock().unwrap();
+    if c.execute("UPDATE users SET api_key=?1 WHERE id=?2", params![key, id])? == 0 {
+        return Err(rusqlite::Error::QueryReturnedNoRows.into());
+    }
+    Ok(Json(json!({ "api_key": key })))
 }
 
 // ---------- security headers ----------
@@ -853,27 +884,35 @@ fn verify_pw(p: &str, hash: &str) -> bool {
 struct Login { name: String, password: String }
 
 /// Public. Returns a 12-hour session token to send as the x-api-key header.
-async fn login(State(db): State<Db>, Json(b): Json<Login>) -> Res {
+/// The caller's address as added by our own reverse proxy. Only trusted when TRUST_PROXY=1.
+fn source_of(headers: &HeaderMap) -> String {
+    if std::env::var("TRUST_PROXY").as_deref() != Ok("1") { return String::new(); }
+    headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next()).unwrap_or("").trim().to_string()
+}
+
+async fn login(State(db): State<Db>, headers: HeaderMap, Json(b): Json<Login>) -> Res {
+    let source = source_of(&headers);
     {
         let c = db.lock().unwrap();
-        let recent: i64 = c.query_row(
-            "SELECT COUNT(*) FROM login_failures WHERE name=?1 AND at > datetime('now','-15 minutes')",
-            [&b.name],
-            |r| r.get(0),
+        let (here, total): (i64, i64) = c.query_row(
+            "SELECT COALESCE(SUM(source=?2),0), COUNT(*) FROM login_failures WHERE name=?1 AND at > datetime('now','-15 minutes')",
+            params![b.name, source],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if recent >= 5 {
+        if here >= 5 || total >= 50 {
             return Err(AppError(
                 StatusCode::TOO_MANY_REQUESTS,
                 "too many failed attempts; try again in 15 minutes".into(),
             ));
         }
-        c.execute("INSERT INTO login_failures(name) VALUES(?1)", [&b.name])?;
+        c.execute("INSERT INTO login_failures(name,source) VALUES(?1,?2)", params![b.name, source])?;
     }
     let found: Option<(i64, String, String)> = {
         let c = db.lock().unwrap();
         c.query_row(
             "SELECT u.id, u.role, cr.password_hash FROM users u
-             JOIN credentials cr ON cr.user_id=u.id WHERE u.name=?1",
+             JOIN credentials cr ON cr.user_id=u.id WHERE u.name=?1 AND u.active=1",
             [&b.name],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -889,7 +928,7 @@ async fn login(State(db): State<Db>, Json(b): Json<Login>) -> Res {
                 "INSERT INTO sessions(token,user_id,expires_at) VALUES(?1,?2,datetime('now','+12 hours'))",
                 params![token, id],
             )?;
-            c.execute("DELETE FROM login_failures WHERE name=?1", [&b.name])?;
+            c.execute("DELETE FROM login_failures WHERE name=?1 AND source=?2", params![b.name, source])?;
             Ok(Json(json!({ "token": token, "role": role })))
         }
         _ => {
@@ -916,9 +955,9 @@ async fn auth(State(db): State<Db>, req: Request, next: Next) -> Result<Response
     let (role, who): (String, String) = {
         let c = db.lock().unwrap();
         c.query_row(
-            "SELECT role, name FROM users WHERE api_key=?1
+            "SELECT role, name FROM users WHERE api_key=?1 AND active=1
              UNION SELECT u.role, u.name FROM sessions s JOIN users u ON u.id=s.user_id
-               WHERE s.token=?1 AND s.expires_at > datetime('now')",
+               WHERE s.token=?1 AND s.expires_at > datetime('now') AND u.active=1",
             [&key],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -938,7 +977,9 @@ async fn auth(State(db): State<Db>, req: Request, next: Next) -> Result<Response
     };
     // Changing a room's details or price is for admins only.
     let room_edit = req.method() == Method::POST && path.starts_with("/rooms/") && !path.ends_with("/ready");
-    if !allowed || (room_edit && role != "admin") {
+    let room_add = req.method() == Method::POST && path == "/rooms";
+    let money_list = req.method() == Method::GET && ["/payments", "/mpesa", "/card"].iter().any(|p| path.starts_with(p));
+    if !allowed || ((room_edit || room_add) && role != "admin") || (money_list && role == "waiter") {
         return Err(AppError(StatusCode::FORBIDDEN, format!("role '{role}' cannot access {path}")));
     }
     let method = req.method().clone();
@@ -979,7 +1020,7 @@ async fn create_user(State(db): State<Db>, Json(b): Json<NewUser>) -> Res {
 
 async fn list_users(State(db): State<Db>) -> Res {
     let c = db.lock().unwrap();
-    Ok(Json(json!(rows(&c, "SELECT id, name, role FROM users", &[])?)))
+    Ok(Json(json!(rows(&c, "SELECT id, name, role, active FROM users", &[])?)))
 }
 
 #[derive(Deserialize)]
@@ -1324,6 +1365,29 @@ struct StkReq { booking_id: Option<i64>, order_id: Option<i64>, phone: String, a
 
 /// Sends an M-Pesa PIN prompt to the customer's phone. The payment is only
 /// recorded when Safaricom confirms it through the callback.
+async fn mpesa_token(http: &reqwest::Client, cfg: &MpesaCfg) -> Result<String, AppError> {
+    let tok: Value = http
+        .get(format!("{}/oauth/v1/generate?grant_type=client_credentials", cfg.base))
+        .basic_auth(&cfg.key, Some(&cfg.secret))
+        .send().await.map_err(upstream)?
+        .json().await.map_err(upstream)?;
+    tok["access_token"].as_str().map(str::to_string).ok_or_else(|| upstream("no access token returned"))
+}
+
+/// Ask Safaricom whether this prompt was really paid.
+async fn mpesa_confirmed(cfg: &MpesaCfg, checkout: &str, ts: &str) -> Result<bool, AppError> {
+    let http = reqwest::Client::new();
+    let access = mpesa_token(&http, cfg).await?;
+    let v: Value = http
+        .post(format!("{}/mpesa/stkpushquery/v1/query", cfg.base))
+        .bearer_auth(access)
+        .json(&json!({ "BusinessShortCode": cfg.shortcode, "Timestamp": ts, "CheckoutRequestID": checkout,
+            "Password": B64.encode(format!("{}{}{}", cfg.shortcode, cfg.passkey, ts)) }))
+        .send().await.map_err(upstream)?
+        .json().await.map_err(upstream)?;
+    Ok(v["ResultCode"] == "0" || v["ResultCode"] == 0)
+}
+
 async fn mpesa_stk(State(db): State<Db>, Json(b): Json<StkReq>) -> Res {
     let cfg = mpesa_cfg()?;
     if b.booking_id.is_some() == b.order_id.is_some() {
@@ -1345,12 +1409,7 @@ async fn mpesa_stk(State(db): State<Db>, Json(b): Json<StkReq>) -> Res {
     };
 
     let http = reqwest::Client::new();
-    let tok: Value = http
-        .get(format!("{}/oauth/v1/generate?grant_type=client_credentials", cfg.base))
-        .basic_auth(&cfg.key, Some(&cfg.secret))
-        .send().await.map_err(upstream)?
-        .json().await.map_err(upstream)?;
-    let access = tok["access_token"].as_str().ok_or_else(|| upstream("no access token returned"))?;
+    let access = mpesa_token(&http, &cfg).await?;
 
     let body = json!({
         "BusinessShortCode": cfg.shortcode,
@@ -1403,6 +1462,20 @@ async fn mpesa_callback(State(db): State<Db>, Path(secret): Path<String>, Json(v
         .and_then(|i| i["Value"].as_str())
         .unwrap_or("")
         .to_string();
+
+    if code == 0 && !receipt.is_empty() {
+        let ts: Option<String> = {
+            let c = db.lock().unwrap();
+            c.query_row("SELECT strftime('%Y%m%d%H%M%S','now') FROM mpesa_requests WHERE checkout_request_id=?1 AND status='pending'",
+                [checkout], |r| r.get(0)).ok()
+        };
+        let Some(ts) = ts else { return Ok(ack) };
+        // Not confirmed: leave it pending and record nothing.
+        if !mpesa_confirmed(&mpesa_cfg()?, checkout, &ts).await? {
+            eprintln!("M-Pesa callback not confirmed for {checkout}");
+            return Ok(ack);
+        }
+    }
 
     let pending: Option<(i64, Option<i64>, Option<i64>, i64)> = {
         let c = db.lock().unwrap();
@@ -2096,6 +2169,8 @@ async fn main() {
         .route("/dashboard", get(dashboard))
         .route("/users", post(create_user).get(list_users))
         .route("/users/:id/password", post(set_password))
+        .route("/users/:id/active", post(set_active))
+        .route("/users/:id/key", post(new_api_key))
         .route("/login", post(login))
         .route("/inventory", post(create_stock).get(list_stock))
         .route("/inventory/:id/restock", post(restock))
@@ -2258,10 +2333,10 @@ mod tests {
         let mk = |pw: &str| NewUser { name: "amina".into(), role: "front_desk".into(), password: Some(pw.into()) };
         assert!(create_user(State(db.clone()), Json(mk("short"))).await.is_err());
         val(create_user(State(db.clone()), Json(mk("correct-horse"))).await);
-        let ok = val(login(State(db.clone()), Json(Login { name: "amina".into(), password: "correct-horse".into() })).await);
+        let ok = val(login(State(db.clone()), HeaderMap::new(), Json(Login { name: "amina".into(), password: "correct-horse".into() })).await);
         assert_eq!(ok["role"], "front_desk");
         assert!(ok["token"].as_str().unwrap().len() >= 32);
-        assert!(login(State(db.clone()), Json(Login { name: "amina".into(), password: "wrong-pass".into() })).await.is_err());
+        assert!(login(State(db.clone()), HeaderMap::new(), Json(Login { name: "amina".into(), password: "wrong-pass".into() })).await.is_err());
     }
 
     #[test]
@@ -2446,7 +2521,7 @@ mod tests {
     fn migrate_adds_guest_notes_once() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE guests(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, email TEXT);
-            CREATE TABLE rooms(id INTEGER PRIMARY KEY, rate_cents INTEGER); CREATE TABLE bookings(id INTEGER PRIMARY KEY, room_id INTEGER);
+            CREATE TABLE rooms(id INTEGER PRIMARY KEY, rate_cents INTEGER); CREATE TABLE users(id INTEGER); CREATE TABLE login_failures(name TEXT); CREATE TABLE bookings(id INTEGER PRIMARY KEY, room_id INTEGER);
             INSERT INTO rooms VALUES(1,500); INSERT INTO bookings VALUES(1,1);").unwrap();
         migrate(&c).unwrap();
         migrate(&c).unwrap();
@@ -2498,5 +2573,46 @@ mod tests {
         assert_eq!(val(invoice(State(db.clone()), Path(b)).await)["paid_cents"], 5_000);
         let today: String = db.lock().unwrap().query_row("SELECT date('now', ?1)", [tz_mod()], |r| r.get(0)).unwrap();
         assert_eq!(val(cashup(State(db.clone()), Query(Day { date: today })).await)["expected_cash_in_till_cents"], 5_000);
+    }
+
+    #[tokio::test]
+    async fn disabled_users_are_blocked_and_last_admin_is_kept() {
+        let db = test_db();
+        let id = |n: &str, r: &str| (n.to_string(), r.to_string());
+        let mut ids = vec![];
+        for (name, role) in [id("boss", "admin"), id("sam", "waiter")] {
+            ids.push(val(create_user(State(db.clone()), Json(NewUser { name, role, password: Some("long-password".into()) })).await)["id"].as_i64().unwrap());
+        }
+        let sign_in = || login(State(db.clone()), HeaderMap::new(), Json(Login { name: "sam".into(), password: "long-password".into() }));
+        assert!(sign_in().await.is_ok());
+        assert!(set_active(State(db.clone()), Path(ids[0]), Json(Active { active: 0 })).await.is_err());
+        val(set_active(State(db.clone()), Path(ids[1]), Json(Active { active: 0 })).await);
+        assert!(sign_in().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn forged_mpesa_success_is_not_recorded() {
+        let mock = Router::new()
+            .route("/oauth/v1/generate", get(|| async { Json(json!({ "access_token": "t" })) }))
+            .route("/mpesa/stkpushquery/v1/query", post(|Json(q): Json<Value>| async move {
+                Json(json!({ "ResultCode": if q["CheckoutRequestID"] == "real" { "0" } else { "1032" } }))
+            }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        std::env::set_var("MPESA_BASE", base);
+        for k in ["MPESA_KEY", "MPESA_SECRET", "MPESA_SHORTCODE", "MPESA_PASSKEY", "MPESA_CALLBACK_URL", "MPESA_CALLBACK_SECRET"] {
+            std::env::set_var(k, "test");
+        }
+        let db = test_db();
+        let (room, guest) = setup_room_and_guest(&db).await;
+        let b = val(create_booking(State(db.clone()), Json(booking(guest, room))).await)["id"].as_i64().unwrap();
+        for id in ["fake", "real"] {
+            db.lock().unwrap().execute("INSERT INTO mpesa_requests(checkout_request_id,booking_id,phone,amount_cents) VALUES(?1,?2,'254700000000',100)", params![id, b]).unwrap();
+            let cb = json!({ "Body": { "stkCallback": { "CheckoutRequestID": id, "ResultCode": 0,
+                "CallbackMetadata": { "Item": [{ "Name": "MpesaReceiptNumber", "Value": "ABC" }] } } } });
+            val(mpesa_callback(State(db.clone()), Path("test".into()), Json(cb)).await);
+        }
+        assert_eq!(val(invoice(State(db.clone()), Path(b)).await)["paid_cents"], 100);
     }
 }

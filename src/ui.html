@@ -69,7 +69,8 @@ th{font-size:13px}tbody tr:hover td{background:#6b4fbb0a}
 <script>
 let key=localStorage.getItem('erpkey')||'';document.getElementById('key').value=key;
 const $=id=>document.getElementById(id);
-const NUM=/(_id|_cents|_pct|qty|reorder_level|percent|weekends_only|^id)$/;
+let myRole='';
+const NUM=/(_id|_cents|_pct|qty|reorder_level|percent|weekends_only|active|^id)$/;
 async function api(path,method='GET',body){
   const r=await fetch(path,{method,headers:{'x-api-key':key,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
   const j=await r.json().catch(()=>({}));
@@ -109,7 +110,7 @@ const V={
  Export:{export:['bookings','payments','orders','guests','menu_items','stock_items','mpesa_requests','payslips','expenses','audit_log']},
  Audit:{get:'/audit'},
  Backup:{forms:[['Back up the database now (admin)','/admin/backup',[]]]},
- Users:{get:'/users',forms:[['Create user (role: admin, front_desk, waiter, housekeeping)','/users',['name','role','password']],['Set password','/users/{user_id}/password',['user_id','password']]]},
+ Users:{get:'/users',forms:[['Create user (role: admin, front_desk, waiter, housekeeping)','/users',['name','role','password']],['Set password','/users/{user_id}/password',['user_id','password']],['Disable or enable (active: 0 disables, 1 enables)','/users/{user_id}/active',['user_id','active']]],row:[['New API key','/users/{id}/key','KEY']]},
 };
 const KES=c=>'KES '+(c/100).toLocaleString('en-KE',{minimumFractionDigits:2});
 // Forms take shillings; the API still works in cents. Returns null if not a valid amount.
@@ -191,7 +192,7 @@ function setGroup(name){
   load();
 }
 async function start(){
-  try{const me=await api('/me');allowedTabs=TABS[me.role]||Object.keys(V);
+  try{const me=await api('/me');myRole=me.role;allowedTabs=TABS[me.role]||Object.keys(V);
     $('who').innerHTML=esc(me.name)+'<small>'+esc(me.role.replace('_',' '))+'</small>';
     $('auth').hidden=true;$('app').hidden=false;document.querySelector('.user').hidden=false;
     const first=NAV_GROUPS.find(g=>g[1].some(k=>allowedTabs.includes(k)));
@@ -336,7 +337,7 @@ function show(d){
       tr.innerHTML=cols.map(c=>'<td>'+esc(money(c,r[c])?KES(r[c]):r[c])+'</td>').join('');
       const td=document.createElement('td');
       (V[cur].row||[]).forEach(([l,p,m])=>{const b=document.createElement('button');b.textContent=l;
-        b.onclick=()=>m==='PRINT'?printDoc(p.replace('{id}',r.id)):act(p.replace('{id}',r.id),m||'POST');td.appendChild(b)});
+        b.onclick=()=>m==='KEY'?api(p.replace('{id}',r.id),'POST').then(d=>say('New key, shown once: '+d.api_key)).catch(e=>say(e.message,1)):m==='PRINT'?printDoc(p.replace('{id}',r.id)):act(p.replace('{id}',r.id),m||'POST');td.appendChild(b)});
       tr.appendChild(td);t.appendChild(tr)});
     o.appendChild(t);
   }else{const p=document.createElement('pre');p.textContent=Array.isArray(d)?'No records yet.':JSON.stringify(readable(d),null,2);o.appendChild(p)}
@@ -354,7 +355,7 @@ async function load(){
   if(v.today){renderToday();return}
   if(v.chart){renderChart();return}
   if(v.export){const o=$('out');o.innerHTML='';say('');v.export.forEach(t=>{const b=document.createElement('button');b.textContent='Download '+t+'.csv';b.onclick=()=>dl(t);o.appendChild(b);o.appendChild(document.createTextNode(' '))});return}
-  (v.forms||[]).forEach(([label,path,fields,method])=>{
+  (v.forms||[]).filter(([,path,f])=>cur!=='Rooms'||myRole==='admin').forEach(([label,path,fields,method])=>{
     const f=document.createElement('form');f.className='card';
     f.innerHTML='<strong>'+label+'</strong>'+fields.map(x=>'<input name="'+x+'" placeholder="'+(x.endsWith('_cents')?nice(x)+' (KES)':x)+(/date|check_|day/.test(x)?' (YYYY-MM-DD)':'')+'">').join('')+'<button class="go">Go</button>';
     f.onsubmit=e=>{e.preventDefault();const body={};let p=path,wrong='';
@@ -385,7 +386,7 @@ async function load(){
       }).catch(e=>say('Could not load guest and room lists: '+e.message,1));
     }
   });
-  if(v.get){try{const tab=cur,d=await api(v.get);if(tab!==cur)return;if(tab==='Rooms')drawRooms(d);else if(tab==='Dashboard')stats(d);else show(d)}catch(e){say(e.message,1)}}else{$('out').textContent='Use a form above.'}
+  if(v.get&&!(myRole==='waiter'&&cur==='Payments')){try{const tab=cur,d=await api(v.get);if(tab!==cur)return;if(tab==='Rooms')drawRooms(d);else if(tab==='Dashboard')stats(d);else show(d)}catch(e){say(e.message,1)}}else{$('out').textContent='Use a form above.'}
 }
 $('nav').onclick=e=>{const g=e.target.dataset.group;if(g)setGroup(g)};
 $('subnav').onclick=e=>{const k=e.target.dataset.k;if(!k)return;cur=k;

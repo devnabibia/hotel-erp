@@ -111,3 +111,8 @@ chart, today, dashboard, payments, mpesa, card. `waiter` orders, payments, mpesa
 | `POST /rates/:id/delete` | | admin only |
 | `GET`/`POST /refunds` | `{"booking_id" or "order_id","amount_cents","method","reason","reference?"}` | admin only; records money returned |
 | `GET /reports/cashup?date=` | | admin only |
+| `POST /users/:id/active` | `{"active":0 or 1}` | admin only; 0 blocks sign-in and API key |
+| `POST /users/:id/key` | | admin only; replaces the user's API key |
+
+Only admins can add or edit rooms. Waiters can record payments but cannot list them.
+M-Pesa success callbacks are confirmed with Safaricom's STK query before being recorded.

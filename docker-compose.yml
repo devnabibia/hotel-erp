@@ -4,6 +4,8 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    environment:
+      TRUST_PROXY: "1"   # Caddy is the only way in, so its client address can be trusted
     volumes:
       - erp-data:/data
   caddy:                      # HTTPS certificates are fetched automatically
