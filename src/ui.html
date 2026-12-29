@@ -3,13 +3,13 @@
 <title>Hotel &amp; Restaurant ERP</title>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
 <style>
-:root{color-scheme:light;--bg:#f6f8fb;--fg:#0f2350;--mute:#5b6885;--card:#fff;--line:#dde3ee;--bar:#fff;--hero:#0f2350;--blue:#1d6fe0;--teal:#12a7a0;--mint:#d7f3f1;--mint-fg:#0b6b66;--dot:#2dd4bf;--serif:'Playfair Display',Georgia,serif}
+:root{color-scheme:light;--bg:#f4f7fb;--fg:#102a43;--mute:#64748b;--card:#fff;--line:#e2e8f0;--bar:#fff;--hero:#102a43;--blue:#2563eb;--teal:#0d9488;--mint:#ccfbf1;--mint-fg:#0f766e;--dot:#14b8a6;--serif:'Playfair Display',Georgia,serif}
 *{box-sizing:border-box}body{margin:0;font:14px 'DM Sans',system-ui,sans-serif;background:var(--bg);color:var(--fg)}
 [hidden]{display:none!important}
 header{display:flex;gap:18px;align-items:center;padding:12px max(16px,calc((100% - 1140px)/2));background:var(--bar);color:var(--hero);border-bottom:3px solid var(--teal);flex-wrap:wrap}
 .brand{font:700 21px var(--serif);display:flex;gap:8px;align-items:center}
 nav{display:flex;gap:2px;flex-wrap:wrap;flex:1;min-width:0}
-nav button{background:none;border:0;color:var(--hero);font-weight:500}nav button:hover{background:#1d6fe012}nav button.on{background:#1d6fe01f;color:#0b4fb0}
+nav button{background:none;border:0;color:var(--hero);font-weight:500}nav button:hover{background:#2563eb12}nav button.on{background:#2563eb1f;color:#1d4ed8}
 .user{display:flex;gap:12px;align-items:center;margin-left:auto}#who{text-align:right;font-weight:700}#who small{color:inherit;display:block;font-weight:400;opacity:.7}
 #logout{border-radius:99px;background:var(--hero);color:#fff;border:0;padding:7px 18px;font-weight:700}
 main{padding:20px 16px;max-width:1140px;margin:auto}
@@ -31,7 +31,7 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:9px 8px;
 #out.bare{background:none;border:0;padding:0}
 @media(max-width:700px){input,button{font-size:16px;padding:10px}form input{flex:1 1 140px}nav{order:3;flex:1 0 100%;flex-wrap:nowrap;overflow-x:auto}nav button{white-space:nowrap}main{padding:10px}}pre{margin:0;white-space:pre-wrap}#msg{color:var(--mint-fg);min-height:1.2em;margin-bottom:6px}.err{color:#b4232c!important}
 </style></head><body>
-<header><span class="brand"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#1d6fe0" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 17a7 7 0 0 1 14 0M12 10V7M10 7h4"/><path stroke="#12a7a0" d="M3 20h18"/></svg>Hotel ERP</span><nav id="nav"></nav><div class="user" hidden><span id="who"></span><button id="logout">Logout</button></div></header>
+<header><span class="brand"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 17a7 7 0 0 1 14 0M12 10V7M10 7h4"/><path stroke="#0d9488" d="M3 20h18"/></svg>Hotel ERP</span><nav id="nav"></nav><div class="user" hidden><span id="who"></span><button id="logout">Logout</button></div></header>
 <main><div id="msg" role="status"></div>
 <div id="auth" class="card"><h1>Sign in</h1><input id="uname" placeholder="user name" autocomplete="username"><input id="pw" type="password" placeholder="password" autocomplete="current-password"><button id="login" class="go">Sign in</button><details><summary>Use an API key instead</summary><input id="key" type="password" placeholder="API key or session token"><button id="save">Use key</button></details></div>
 <div id="app" hidden><section class="hero"><div><span class="tag" id="tag"></span><h1 id="title"></h1><p id="sub"></p></div><span id="count" hidden></span></section>
@@ -118,13 +118,13 @@ function renderChart(){
 }
 function drawChart(d){
   const days=[];for(let t=new Date(d.from+'T12:00:00Z');t.toISOString().slice(0,10)<d.to;t.setUTCDate(t.getUTCDate()+1))days.push(t.toISOString().slice(0,10));
-  const col={reserved:'#e3a008',checked_in:'#1f9d55',checked_out:'#8892a0'};
+  const col={reserved:'#e3a008',checked_in:'#0d9488',checked_out:'#8892a0'};
   let h='<table style="table-layout:fixed;min-width:'+(110+days.length*46)+'px"><tr><th style="width:110px">Room</th>'+days.map(x=>'<th style="width:46px;font-size:11px">'+x.slice(8)+'/'+x.slice(5,7)+'</th>').join('')+'</tr>';
   d.rooms.forEach(r=>{h+='<tr><td><b>'+esc(r.number)+'</b> <small>'+esc(r.kind)+'</small></td>';
     days.forEach(day=>{const b=d.bookings.find(k=>k.room_id===r.id&&k.check_in<=day&&day<k.check_out);
       h+=b?'<td title="'+esc(b.guest)+' ('+b.status+', '+b.check_in+' to '+b.check_out+')" style="background:'+col[b.status]+';color:#fff;font-size:11px;overflow:hidden;white-space:nowrap;padding:2px">'+((b.check_in===day||day===days[0])?esc(String(b.guest).split(' ')[0]):'')+'</td>':'<td></td>'});
     h+='</tr>'});
-  $('out').innerHTML=h+'</table><p><small><span style="color:#e3a008">&#9632;</span> reserved <span style="color:#1f9d55">&#9632;</span> checked in <span style="color:#8892a0">&#9632;</span> checked out. Each shaded cell is one night; the checkout day shows as free.</small></p>';
+  $('out').innerHTML=h+'</table><p><small><span style="color:#e3a008">&#9632;</span> reserved <span style="color:#0d9488">&#9632;</span> checked in <span style="color:#8892a0">&#9632;</span> checked out. Each shaded cell is one night; the checkout day shows as free.</small></p>';
 }
 const TABS={front_desk:['Today','Chart','Availability','Rooms','Guests','Bookings','Payments','Mpesa','Card','Dashboard'],
   waiter:['Quick order','Kitchen','Orders','Menu','Payments'],housekeeping:['Housekeeping','Rooms'],kitchen:['Kitchen']};
