@@ -272,9 +272,13 @@ async fn create_booking(State(db): State<Db>, Json(b): Json<NewBooking>) -> Res 
 
 async fn list_bookings(State(db): State<Db>) -> Res {
     let c = db.lock().unwrap();
-    let sql = "SELECT b.id, g.name AS guest, r.number AS room, b.check_in, b.check_out, b.status
+    let sql = "SELECT b.id, g.name AS guest, g.phone, r.number AS room, r.kind AS room_type,
+                      r.rate_cents, b.check_in, b.check_out,
+                      CAST(julianday(b.check_out)-julianday(b.check_in) AS INTEGER) AS nights,
+                      b.status
                FROM bookings b JOIN guests g ON g.id=b.guest_id JOIN rooms r ON r.id=b.room_id
-               ORDER BY b.check_in";
+               ORDER BY CASE b.status WHEN 'checked_in' THEN 0 WHEN 'reserved' THEN 1 ELSE 2 END,
+                        b.check_in, r.number";
     Ok(Json(json!(rows(&c, sql, &[])?)))
 }
 
