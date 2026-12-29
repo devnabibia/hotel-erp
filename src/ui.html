@@ -248,7 +248,7 @@ function drawBookings(data){
       const actions=document.createElement('td');
       const add=(label,fn)=>{const b=document.createElement('button');b.textContent=label;b.onclick=fn;actions.appendChild(b)};
       if(r.status==='reserved'){add('Check in',()=>act('/bookings/'+r.id+'/checkin','POST'));add('Cancel',()=>{if(confirm('Cancel this booking?'))act('/bookings/'+r.id+'/cancel','POST')})}
-      if(r.status==='checked_in')add('Check out',()=>{if(confirm('Check out '+r.guest+'?'))act('/bookings/'+r.id+'/checkout','POST')});
+      if(r.status==='checked_in')add('Check out',async()=>{try{const inv=await api('/bookings/'+r.id+'/invoice');const due=Number(inv.balance_due_cents||0);const dueText=due>0?'\\nOutstanding balance: '+KES(due):'\\nNo outstanding balance.';if(confirm('Check out '+r.guest+' from room '+r.room+'?'+dueText+'\\n\\nContinue with check-out?'))await act('/bookings/'+r.id+'/checkout','POST')}catch(e){say('Could not load the guest invoice: '+e.message,1)}});
       add('Print invoice',()=>printDoc('/bookings/'+r.id+'/invoice'));
       tr.appendChild(actions);t.appendChild(tr);
     });
