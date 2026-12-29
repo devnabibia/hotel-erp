@@ -205,8 +205,25 @@ function drawRooms(d){
   $('out').querySelectorAll('button[data-r]').forEach(b=>b.onclick=()=>act('/rooms/'+b.dataset.r+'/ready','POST'));
 }
 function stats(d){
+  const metrics=[
+    ['Rooms occupied',d.rooms_occupied+' / '+d.rooms_total],
+    ['Occupancy',d.occupancy_pct+'%'],
+    ['Rooms available',d.rooms_available],
+    ['Guests in house',d.in_house],
+    ['Arrivals today',d.arrivals_today],
+    ['Departures today',d.departures_today],
+    ['Overdue departures',d.overdue_departures],
+    ['Open restaurant orders',d.open_orders],
+    ['Housekeeping pending',d.pending_housekeeping],
+    ['Payments collected today',KES(d.payments_today_cents)],
+    ['Expenses today',KES(d.expenses_today_cents)],
+    ['Net collected today',KES(d.net_cash_today_cents)]
+  ];
   $('out').className='bare';
-  $('out').innerHTML='<div class="grid">'+Object.entries(d).map(([k,v])=>'<div class="card room"><small>'+esc(k.replace(/_cents$/,'').replace(/_/g,' '))+'</small><span class="no">'+esc(k.endsWith('_cents')?KES(v):v)+'</span></div>').join('')+'</div>';
+  $('out').innerHTML='<div class="grid">'+metrics.map(([k,v])=>'<div class="card room"><small>'+esc(k)+'</small><span class="no">'+esc(v)+'</span></div>').join('')+'</div>'
+    +'<div class="card"><b>Today</b> <small>'+esc(d.date)+'</small><p style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 0">'
+    +'<button data-go="Today">Front desk list</button><button data-go="Bookings">Manage bookings</button><button data-go="Chart">Room chart</button><button data-go="Expenses">Record expense</button></p></div>';
+  $('out').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{const k=b.dataset.go;const g=NAV_GROUPS.find(x=>x[1].includes(k));if(g){cur=k;setGroup(g[0])}});
 }
 const say=(t,e)=>{$('msg').textContent=t;$('msg').className=e?'err':''};
 function show(d){
