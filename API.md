@@ -85,9 +85,10 @@ chart, today, dashboard, payments, mpesa, card. `waiter` orders, payments, mpesa
 | `POST /users` `{"name","role","password?"}`, `GET /users` | roles: admin, front_desk, waiter, housekeeping; returns an API key |
 | `POST /users/:id/password` `{"password"}` | also signs that user out everywhere |
 | `GET /dashboard` | counts (front desk may read) |
-| `GET /reports/revenue` | all-time totals, top items, low stock |
+| `GET /reports/revenue` | all-time totals, top items, low stock and expenses |
 | `GET /reports/summary?from=&to=` | occupancy, revenue, collected by method (`to` excluded) |
 | `GET /export/:name` | CSV: bookings, payments, orders, guests, menu_items, stock_items, mpesa_requests, payslips, audit_log |
+| `GET /expenses`, `POST /expenses` | Record and list expenses. Body: `{"category","description","amount_cents","expense_date?","payment_method?"}`. Methods: cash, mpesa, card, bank_transfer. |
 | `GET /audit` | last 200 changes |
 | `POST /admin/backup` | snapshot into `backups/` |
 
