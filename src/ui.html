@@ -92,15 +92,15 @@ const V={
   ['View order','/orders/{order_id}',['order_id'],'GET'],['Print receipt','/orders/{order_id}',['order_id'],'PRINT'],['Pay table order','/orders/{order_id}/pay',['order_id']]]},
  Inventory:{get:'/inventory',forms:[['Add stock','/inventory',['name','unit','qty','reorder_level']]],row:[]},
  Suppliers:{get:'/suppliers',forms:[['Add supplier','/suppliers',['name','phone']]]},
- Purchases:{get:'/purchases',forms:[['New purchase order (total cost in cents)','/purchases',['supplier_id','stock_item_id','qty','cost_cents']]],row:[['Receive','/purchases/{id}/receive'],['Cancel','/purchases/{id}/cancel']]},
+ Purchases:{get:'/purchases',forms:[['New purchase order (total cost)','/purchases',['supplier_id','stock_item_id','qty','cost_cents']]],row:[['Receive','/purchases/{id}/receive'],['Cancel','/purchases/{id}/cancel']]},
  Restock:{forms:[['Restock','/inventory/{stock_id}/restock',['stock_id','qty']]]},
  Housekeeping:{get:'/housekeeping',forms:[['Assign','/housekeeping/{task_id}/assign',['task_id','staff_id']]],row:[['Done','/housekeeping/{id}/done']]},
  Staff:{get:'/staff',forms:[['Add staff','/staff',['name','role','phone']]]},
  Shifts:{get:'/shifts',forms:[['Add shift','/shifts',['staff_id','day','start','end']]]},
  Reports:{get:'/reports/revenue',forms:[['Sales and occupancy for a period (to is exclusive)','/reports/summary?from={from}&to={to}',['from','to'],'GET']]},
  Expenses:{get:'/expenses',forms:[['Record expense','/expenses',['category','description','amount_cents','expense_date','payment_method']]]},
- Mpesa:{get:'/mpesa/requests',forms:[['Send M-Pesa prompt (booking_id OR order_id; amount in cents, multiple of 100)','/mpesa/stk',['booking_id','order_id','phone','amount_cents']]]},
- Card:{get:'/card/requests',forms:[['Create card checkout link (booking_id OR order_id; amount in cents)','/card/checkout',['booking_id','order_id','amount_cents']]]},
+ Mpesa:{get:'/mpesa/requests',forms:[['Send M-Pesa prompt (booking_id OR order_id; whole shillings only)','/mpesa/stk',['booking_id','order_id','phone','amount_cents']]]},
+ Card:{get:'/card/requests',forms:[['Create card checkout link (booking_id OR order_id)','/card/checkout',['booking_id','order_id','amount_cents']]]},
  Payments:{get:'/payments',forms:[['Record payment (method: cash, card or mpesa)','/payments',['booking_id','order_id','amount_cents','method','reference']]]},
  Payroll:{get:'/payroll',forms:[['Set salary','/payroll/salary',['staff_id','monthly_cents']],['Run payroll','/payroll/run',['month','deduction_pct']]]},
  Export:{export:['bookings','payments','orders','guests','menu_items','stock_items','mpesa_requests','payslips','expenses','audit_log']},
@@ -109,6 +109,12 @@ const V={
  Users:{get:'/users',forms:[['Create user (role: admin, front_desk, waiter, housekeeping)','/users',['name','role','password']],['Set password','/users/{user_id}/password',['user_id','password']]]},
 };
 const KES=c=>'KES '+(c/100).toLocaleString('en-KE',{minimumFractionDigits:2});
+// Forms take shillings; the API still works in cents. Returns null if not a valid amount.
+const toCents=v=>{const t=v.replace(/,/g,'');return /^\d+(\.\d{1,2})?$/.test(t)?Math.round(Number(t)*100):null};
+const money=(k,v)=>k.endsWith('_cents')&&typeof v==='number';
+const nice=k=>k.replace(/_cents$/,'').replace(/_/g,' ');
+// Rename and format money fields for on-screen details.
+const readable=d=>Array.isArray(d)?d.map(readable):d&&typeof d==='object'?Object.fromEntries(Object.entries(d).map(([k,v])=>money(k,v)?[nice(k),KES(v)]:[k,readable(v)])):d;
 const esc=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function printDoc(path){
   const w=window.open('','_blank');if(!w){say('Allow pop-ups to print.',1);return}
@@ -321,15 +327,15 @@ function show(d){
   if(cur==='Bookings'&&Array.isArray(d)){drawBookings(d);return}
   if(Array.isArray(d)&&d.length&&typeof d[0]==='object'){
     const cols=Object.keys(d[0]);const t=document.createElement('table');
-    t.innerHTML='<tr>'+cols.map(c=>'<th>'+esc(c.replace(/_/g,' '))+'</th>').join('')+'<th></th></tr>';
+    t.innerHTML='<tr>'+cols.map(c=>'<th>'+esc(nice(c))+'</th>').join('')+'<th></th></tr>';
     d.forEach(r=>{const tr=document.createElement('tr');
-      tr.innerHTML=cols.map(c=>'<td>'+esc(r[c])+'</td>').join('');
+      tr.innerHTML=cols.map(c=>'<td>'+esc(money(c,r[c])?KES(r[c]):r[c])+'</td>').join('');
       const td=document.createElement('td');
       (V[cur].row||[]).forEach(([l,p,m])=>{const b=document.createElement('button');b.textContent=l;
         b.onclick=()=>m==='PRINT'?printDoc(p.replace('{id}',r.id)):act(p.replace('{id}',r.id),m||'POST');td.appendChild(b)});
       tr.appendChild(td);t.appendChild(tr)});
     o.appendChild(t);
-  }else{const p=document.createElement('pre');p.textContent=Array.isArray(d)?'No records yet.':JSON.stringify(d,null,2);o.appendChild(p)}
+  }else{const p=document.createElement('pre');p.textContent=Array.isArray(d)?'No records yet.':JSON.stringify(readable(d),null,2);o.appendChild(p)}
 }
 async function act(path,method,body){
   try{const d=await api(path,method,body);say('Done.');
@@ -346,10 +352,12 @@ async function load(){
   if(v.export){const o=$('out');o.innerHTML='';say('');v.export.forEach(t=>{const b=document.createElement('button');b.textContent='Download '+t+'.csv';b.onclick=()=>dl(t);o.appendChild(b);o.appendChild(document.createTextNode(' '))});return}
   (v.forms||[]).forEach(([label,path,fields,method])=>{
     const f=document.createElement('form');f.className='card';
-    f.innerHTML='<strong>'+label+'</strong>'+fields.map(x=>'<input name="'+x+'" placeholder="'+x+(/date|check_|day/.test(x)?' (YYYY-MM-DD)':'')+'">').join('')+'<button class="go">Go</button>';
-    f.onsubmit=e=>{e.preventDefault();const body={};let p=path;
+    f.innerHTML='<strong>'+label+'</strong>'+fields.map(x=>'<input name="'+x+'" placeholder="'+(x.endsWith('_cents')?nice(x)+' (KES)':x)+(/date|check_|day/.test(x)?' (YYYY-MM-DD)':'')+'">').join('')+'<button class="go">Go</button>';
+    f.onsubmit=e=>{e.preventDefault();const body={};let p=path,wrong='';
       fields.forEach(n=>{const val=f.elements[n].value.trim();if(path.includes('{'+n+'}'))p=p.replace('{'+n+'}',val);
+        else if(val!==''&&n.endsWith('_cents')){body[n]=toCents(val);if(body[n]===null)wrong=nice(n)}
         else if(val!=='')body[n]=NUM.test(n)?Number(val):val});
+      if(wrong){say('Enter '+wrong+' in shillings, for example 1500 or 1500.50.',1);return}
       if(method==='PRINT')printDoc(p);else act(p,method||'POST',(method||'POST')==='GET'?undefined:body)};
     $('forms').appendChild(f);
     // Turn id fields into pick lists.
