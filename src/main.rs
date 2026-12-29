@@ -45,7 +45,10 @@ impl From<rusqlite::Error> for AppError {
             rusqlite::Error::SqliteFailure(f, _) if f.code == ErrorCode::ConstraintViolation => {
                 AppError(StatusCode::CONFLICT, "constraint violation (duplicate or bad reference)".into())
             }
-            other => AppError(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
+            other => {
+                eprintln!("database error: {other}"); // details stay in the server log
+                AppError(StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
+            }
         }
     }
 }
@@ -153,6 +156,21 @@ CREATE TABLE IF NOT EXISTS purchase_orders(
   stock_item_id INTEGER NOT NULL REFERENCES stock_items(id),
   qty REAL NOT NULL CHECK(qty > 0), cost_cents INTEGER NOT NULL CHECK(cost_cents >= 0),
   status TEXT NOT NULL DEFAULT 'ordered', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS refunds(
+  id INTEGER PRIMARY KEY,
+  booking_id INTEGER REFERENCES bookings(id), order_id INTEGER REFERENCES orders(id),
+  amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+  method TEXT NOT NULL CHECK(method IN ('cash','card','mpesa')),
+  reason TEXT NOT NULL, reference TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE VIEW IF NOT EXISTS ledger AS
+  SELECT booking_id, order_id, amount_cents, method, created_at FROM payments
+  UNION ALL SELECT booking_id, order_id, -amount_cents, method, created_at FROM refunds;
+CREATE TABLE IF NOT EXISTS rate_rules(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, percent INTEGER NOT NULL,
+  start_date TEXT NOT NULL, end_date TEXT NOT NULL, weekends_only INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS night_adjustments(
+  booking_id INTEGER NOT NULL REFERENCES bookings(id), night TEXT NOT NULL,
+  delta_cents INTEGER NOT NULL, PRIMARY KEY(booking_id, night));
 CREATE TABLE IF NOT EXISTS expenses(
   id INTEGER PRIMARY KEY, category TEXT NOT NULL, description TEXT NOT NULL,
   amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
@@ -283,10 +301,10 @@ async fn guest_profile(State(db): State<Db>, Path(id): Path<i64>) -> Res {
         &c,
         "SELECT b.id AS booking_id, r.number AS room, b.check_in, b.check_out, b.status,
                 MAX(1, CAST(julianday(b.check_out) - julianday(b.check_in) AS INTEGER)) AS nights,
-                b.rate_cents,
+                b.rate_cents, (SELECT COALESCE(SUM(a.delta_cents),0) FROM night_adjustments a WHERE a.booking_id=b.id AND a.night>=b.check_in AND a.night<b.check_out) AS rate_adjustment_cents,
                 (SELECT COALESCE(SUM(oi.qty * oi.unit_price_cents),0) FROM orders o
                    JOIN order_items oi ON oi.order_id=o.id WHERE o.booking_id=b.id) AS restaurant_cents,
-                (SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE booking_id=b.id) AS paid_cents
+                (SELECT COALESCE(SUM(amount_cents),0) FROM ledger WHERE booking_id=b.id) AS paid_cents
          FROM bookings b JOIN rooms r ON r.id=b.room_id
          WHERE b.guest_id=?1 ORDER BY b.check_in DESC, b.id DESC",
         &[&id],
@@ -296,7 +314,7 @@ async fn guest_profile(State(db): State<Db>, Path(id): Path<i64>) -> Res {
     for s in &mut stays {
         let n = |k: &str| s[k].as_i64().unwrap_or(0);
         let (stay_nights, stay_paid) = (n("nights"), n("paid_cents"));
-        let total = if s["status"] == "cancelled" { 0 } else { stay_nights * n("rate_cents") + n("restaurant_cents") };
+        let total = if s["status"] == "cancelled" { 0 } else { stay_nights * n("rate_cents") + n("rate_adjustment_cents") + n("restaurant_cents") };
         paid += stay_paid;
         if s["status"] == "checked_in" || s["status"] == "checked_out" {
             count += 1;
@@ -357,7 +375,7 @@ async fn change_stay(State(db): State<Db>, Path(id): Path<i64>, Json(b): Json<St
         return Err(bad("only reserved or checked-in stays can be changed"));
     }
     let room = b.room_id.unwrap_or(old_room);
-    let out = b.check_out.unwrap_or(old_out);
+    let out = b.check_out.unwrap_or_else(|| old_out.clone());
     let valid: bool = tx.query_row("SELECT COALESCE(date(?1)=?1 AND ?1 > ?2, 0)", params![out, check_in], |r| r.get(0))?;
     if !valid { return Err(bad("check_out must be a date (YYYY-MM-DD) after check_in")); }
     let clash: i64 = tx.query_row(
@@ -376,6 +394,9 @@ async fn change_stay(State(db): State<Db>, Path(id): Path<i64>, Json(b): Json<St
         tx.execute("INSERT INTO housekeeping_tasks(room_id) VALUES(?1)", [old_room])?;
     }
     tx.execute("UPDATE bookings SET room_id=?1, check_out=?2 WHERE id=?3", params![room, out, id])?;
+    // Nights dropped lose their price; newly added nights get today's rules.
+    tx.execute("DELETE FROM night_adjustments WHERE booking_id=?1 AND night>=?2", params![id, out])?;
+    if out > old_out { price_nights(&tx, id, &old_out, &out)?; }
     tx.commit()?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -431,6 +452,101 @@ async fn close_purchase(State(db): State<Db>, Path((id, action)): Path<(i64, Str
     Ok(Json(json!({ "ok": true })))
 }
 
+// ---------- security headers ----------
+async fn security_headers(mut res: Response) -> Response {
+    let h = res.headers_mut();
+    h.insert("x-frame-options", header::HeaderValue::from_static("DENY"));
+    h.insert("x-content-type-options", header::HeaderValue::from_static("nosniff"));
+    h.insert("referrer-policy", header::HeaderValue::from_static("no-referrer"));
+    res
+}
+
+// ---------- weekend and seasonal rates ----------
+/// Save the price difference for each night from `from` up to (not including) `to`.
+/// The newest matching rule wins. Weekend nights are Friday and Saturday.
+fn price_nights(c: &Connection, booking: i64, from: &str, to: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "WITH RECURSIVE n(d) AS (SELECT ?2 UNION ALL SELECT date(d,'+1 day') FROM n WHERE date(d,'+1 day') < ?3)
+         INSERT OR REPLACE INTO night_adjustments(booking_id,night,delta_cents)
+         SELECT b.id, n.d, b.rate_cents * r.percent / 100 FROM n
+           JOIN bookings b ON b.id=?1
+           JOIN rate_rules r ON r.id=(SELECT id FROM rate_rules x WHERE n.d BETWEEN x.start_date AND x.end_date
+                AND (x.weekends_only=0 OR strftime('%w', n.d) IN ('5','6')) ORDER BY x.id DESC LIMIT 1)",
+        params![booking, from, to],
+    )?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct NewRate { name: String, percent: i64, start_date: String, end_date: String, weekends_only: Option<i64> }
+
+async fn create_rate(State(db): State<Db>, Json(b): Json<NewRate>) -> Res {
+    let c = db.lock().unwrap();
+    let dates: bool = c.query_row("SELECT COALESCE(date(?1)=?1 AND date(?2)=?2 AND ?1<=?2, 0)",
+        params![b.start_date, b.end_date], |r| r.get(0))?;
+    if b.name.trim().is_empty() || !(-90..=300).contains(&b.percent) || !dates {
+        return Err(bad("need a name, a percent from -90 to 300, and dates (YYYY-MM-DD) in order"));
+    }
+    c.execute("INSERT INTO rate_rules(name,percent,start_date,end_date,weekends_only) VALUES(?1,?2,?3,?4,?5)",
+        params![b.name.trim(), b.percent, b.start_date, b.end_date, (b.weekends_only.unwrap_or(0) != 0) as i64])?;
+    Ok(Json(json!({ "id": c.last_insert_rowid() })))
+}
+
+async fn list_rates(State(db): State<Db>) -> Res {
+    let c = db.lock().unwrap();
+    Ok(Json(json!(rows(&c, "SELECT * FROM rate_rules ORDER BY id DESC", &[])?)))
+}
+
+async fn delete_rate(State(db): State<Db>, Path(id): Path<i64>) -> Res {
+    let c = db.lock().unwrap();
+    if c.execute("DELETE FROM rate_rules WHERE id=?1", [id])? == 0 {
+        return Err(rusqlite::Error::QueryReturnedNoRows.into());
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- refunds (records money already returned; sends nothing) ----------
+#[derive(Deserialize)]
+struct NewRefund { booking_id: Option<i64>, order_id: Option<i64>, amount_cents: i64, method: String, reason: String, reference: Option<String> }
+
+async fn create_refund(State(db): State<Db>, Json(b): Json<NewRefund>) -> Res {
+    if b.booking_id.is_some() == b.order_id.is_some() { return Err(bad("provide exactly one of booking_id or order_id")); }
+    if !["cash", "card", "mpesa"].contains(&b.method.as_str()) { return Err(bad("method must be cash, card or mpesa")); }
+    if b.amount_cents <= 0 || b.reason.trim().is_empty() { return Err(bad("a positive amount and a reason are required")); }
+    let c = db.lock().unwrap();
+    let held: i64 = c.query_row(
+        "SELECT COALESCE(SUM(amount_cents),0) FROM ledger WHERE booking_id IS ?1 AND order_id IS ?2",
+        params![b.booking_id, b.order_id], |r| r.get(0))?;
+    if b.amount_cents > held { return Err(bad("refund is more than the money received")); }
+    c.execute("INSERT INTO refunds(booking_id,order_id,amount_cents,method,reason,reference) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![b.booking_id, b.order_id, b.amount_cents, b.method, b.reason.trim(), b.reference])?;
+    Ok(Json(json!({ "id": c.last_insert_rowid() })))
+}
+
+async fn list_refunds(State(db): State<Db>) -> Res {
+    let c = db.lock().unwrap();
+    Ok(Json(json!(rows(&c, "SELECT * FROM refunds ORDER BY id DESC", &[])?)))
+}
+
+// ---------- daily cash-up ----------
+#[derive(Deserialize)]
+struct Day { date: String }
+
+async fn cashup(State(db): State<Db>, Query(q): Query<Day>) -> Res {
+    let c = db.lock().unwrap();
+    let tz = tz_mod();
+    let methods = rows(&c,
+        "SELECT method, SUM(MAX(amount_cents,0)) AS received_cents, SUM(MAX(-amount_cents,0)) AS refunded_cents,
+                SUM(amount_cents) AS net_cents
+         FROM ledger WHERE date(created_at, ?2)=?1 GROUP BY method ORDER BY method", &[&q.date, &tz])?;
+    let cash: i64 = c.query_row("SELECT COALESCE(SUM(amount_cents),0) FROM ledger WHERE method='cash' AND date(created_at, ?2)=?1",
+        params![q.date, tz], |r| r.get(0))?;
+    let spent: i64 = c.query_row("SELECT COALESCE(SUM(amount_cents),0) FROM expenses WHERE payment_method='cash' AND expense_date=?1",
+        [&q.date], |r| r.get(0))?;
+    Ok(Json(json!({ "date": q.date, "by_method": methods, "cash_expenses_cents": spent,
+        "expected_cash_in_till_cents": cash - spent })))
+}
+
 // ---------- bookings ----------
 #[derive(Deserialize)]
 struct NewBooking { guest_id: i64, room_id: i64, check_in: String, check_out: String }
@@ -454,7 +570,9 @@ async fn create_booking(State(db): State<Db>, Json(b): Json<NewBooking>) -> Res 
         "INSERT INTO bookings(guest_id,room_id,check_in,check_out) VALUES(?1,?2,?3,?4)",
         params![b.guest_id, b.room_id, b.check_in, b.check_out],
     )?;
-    Ok(Json(json!({ "id": c.last_insert_rowid() })))
+    let id = c.last_insert_rowid();
+    price_nights(&c, id, &b.check_in, &b.check_out)?;
+    Ok(Json(json!({ "id": id })))
 }
 
 async fn list_bookings(State(db): State<Db>) -> Res {
@@ -518,11 +636,11 @@ async fn cancel_booking(State(db): State<Db>, Path(id): Path<i64>) -> Res {
 /// Room nights + every restaurant order charged to the stay.
 async fn invoice(State(db): State<Db>, Path(id): Path<i64>) -> Res {
     let c = db.lock().unwrap();
-    let (nights, rate): (i64, i64) = c.query_row(
-        "SELECT MAX(1, CAST(julianday(b.check_out) - julianday(b.check_in) AS INTEGER)), b.rate_cents
+    let (nights, rate, adjust): (i64, i64, i64) = c.query_row(
+        "SELECT MAX(1, CAST(julianday(b.check_out) - julianday(b.check_in) AS INTEGER)), b.rate_cents, (SELECT COALESCE(SUM(a.delta_cents),0) FROM night_adjustments a WHERE a.booking_id=b.id AND a.night>=b.check_in AND a.night<b.check_out)
          FROM bookings b JOIN rooms r ON r.id=b.room_id WHERE b.id=?1",
         [id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let items = rows(
         &c,
@@ -534,9 +652,9 @@ async fn invoice(State(db): State<Db>, Path(id): Path<i64>) -> Res {
         &[&id],
     )?;
     let restaurant: i64 = items.iter().filter_map(|i| i["line_cents"].as_i64()).sum();
-    let room_total = nights * rate;
+    let room_total = nights * rate + adjust;
     let paid: i64 = c.query_row(
-        "SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE booking_id=?1",
+        "SELECT COALESCE(SUM(amount_cents),0) FROM ledger WHERE booking_id=?1",
         [id],
         |r| r.get(0),
     )?;
@@ -555,6 +673,7 @@ async fn invoice(State(db): State<Db>, Path(id): Path<i64>) -> Res {
         "booking_id": id,
         "nights": nights,
         "room_rate_cents": rate,
+        "rate_adjustment_cents": adjust,
         "room_total_cents": room_total,
         "restaurant_items": items,
         "restaurant_total_cents": restaurant,
@@ -691,7 +810,7 @@ async fn dashboard(State(db): State<Db>) -> Res {
     let in_house = c.query_row(
         "SELECT COUNT(*) FROM bookings WHERE status='checked_in' AND check_in<=?1 AND check_out>?1", [&today], |r| r.get::<_,i64>(0))?;
     let revenue_today: i64 = c.query_row(
-        "SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE date(created_at, ?1)=?2",
+        "SELECT COALESCE(SUM(amount_cents),0) FROM ledger WHERE date(created_at, ?1)=?2",
         params![tz_mod(),today], |r| r.get(0))?;
     let expenses_today: i64 = c.query_row(
         "SELECT COALESCE(SUM(amount_cents),0) FROM expenses WHERE expense_date=?1", [&today], |r| r.get(0))?;
@@ -748,6 +867,7 @@ async fn login(State(db): State<Db>, Json(b): Json<Login>) -> Res {
                 "too many failed attempts; try again in 15 minutes".into(),
             ));
         }
+        c.execute("INSERT INTO login_failures(name) VALUES(?1)", [&b.name])?;
     }
     let found: Option<(i64, String, String)> = {
         let c = db.lock().unwrap();
@@ -773,8 +893,6 @@ async fn login(State(db): State<Db>, Json(b): Json<Login>) -> Res {
             Ok(Json(json!({ "token": token, "role": role })))
         }
         _ => {
-            let c = db.lock().unwrap();
-            c.execute("INSERT INTO login_failures(name) VALUES(?1)", [&b.name])?;
             Err(AppError(StatusCode::UNAUTHORIZED, "invalid name or password".into()))
         }
     }
@@ -966,7 +1084,7 @@ async fn list_expenses(State(db): State<Db>) -> Res {
 async fn revenue_report(State(db): State<Db>) -> Res {
     let c = db.lock().unwrap();
     let room: i64 = c.query_row(
-        "SELECT COALESCE(SUM(MAX(1, CAST(julianday(b.check_out)-julianday(b.check_in) AS INTEGER)) * b.rate_cents),0)
+        "SELECT COALESCE(SUM(MAX(1, CAST(julianday(b.check_out)-julianday(b.check_in) AS INTEGER)) * b.rate_cents + (SELECT COALESCE(SUM(a.delta_cents),0) FROM night_adjustments a WHERE a.booking_id=b.id AND a.night>=b.check_in AND a.night<b.check_out)),0)
          FROM bookings b JOIN rooms r ON r.id=b.room_id WHERE b.status='checked_out'",
         [],
         |r| r.get(0),
@@ -1088,7 +1206,7 @@ async fn record_payment(State(db): State<Db>, Json(b): Json<NewPayment>) -> Res 
             |r| r.get(0),
         )?;
         let paid: i64 = c.query_row(
-            "SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE order_id=?1",
+            "SELECT COALESCE(SUM(amount_cents),0) FROM ledger WHERE order_id=?1",
             [oid],
             |r| r.get(0),
         )?;
@@ -1816,7 +1934,8 @@ async fn summary(State(db): State<Db>, Query(q): Query<Range>) -> Res {
     )?;
     let room_revenue: f64 = c.query_row(
         &format!(
-            "SELECT COALESCE(SUM({overlap} * b.rate_cents),0) FROM bookings b
+            "SELECT COALESCE(SUM({overlap} * b.rate_cents + (SELECT COALESCE(SUM(a.delta_cents),0) FROM night_adjustments a
+             WHERE a.booking_id=b.id AND a.night>=MAX(b.check_in, ?1) AND a.night<MIN(b.check_out, ?2))),0) FROM bookings b
              JOIN rooms r ON r.id=b.room_id WHERE b.status IN ('checked_in','checked_out')"
         ),
         params![q.from, q.to],
@@ -1834,7 +1953,7 @@ async fn summary(State(db): State<Db>, Query(q): Query<Range>) -> Res {
     let expenses: i64 = c.query_row("SELECT COALESCE(SUM(amount_cents),0) FROM expenses WHERE expense_date >= ?1 AND expense_date < ?2", params![q.from,q.to], |r| r.get(0))?;
     let by_method = rows(
         &c,
-        "SELECT method, COUNT(*) AS payments, SUM(amount_cents) AS total_cents FROM payments
+        "SELECT method, COUNT(*) AS entries, SUM(amount_cents) AS total_cents FROM ledger
          WHERE date(created_at, ?3) >= ?1 AND date(created_at, ?3) < ?2 GROUP BY method ORDER BY method",
         &[&q.from, &q.to, &tz],
     )?;
@@ -2011,7 +2130,12 @@ async fn main() {
         .route("/payroll/salary", post(set_salary))
         .route("/payroll/run", post(run_payroll))
         .route("/", get(ui))
+        .route("/refunds", post(create_refund).get(list_refunds))
+        .route("/rates", post(create_rate).get(list_rates))
+        .route("/rates/:id/delete", post(delete_rate))
+        .route("/reports/cashup", get(cashup))
         .layer(middleware::from_fn_with_state(db.clone(), auth))
+        .layer(middleware::map_response(security_headers))
         .with_state(db);
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
@@ -2352,5 +2476,27 @@ mod tests {
         let c = db.lock().unwrap();
         let (qty, spent): (f64, i64) = c.query_row("SELECT (SELECT qty FROM stock_items), (SELECT SUM(amount_cents) FROM expenses)", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((qty, spent), (5.0, 900));
+    }
+
+    #[tokio::test]
+    async fn seasonal_rates_refunds_and_cashup() {
+        let db = test_db();
+        let (room, guest) = setup_room_and_guest(&db).await;
+        let rule = |p| Json(NewRate { name: "Weekend".into(), percent: p, start_date: "2026-01-01".into(), end_date: "2027-12-31".into(), weekends_only: Some(1) });
+        val(create_rate(State(db.clone()), rule(50)).await);
+        // 24-27 Dec 2026 is Thursday, Friday, Saturday nights: two are weekend nights
+        let b = val(create_booking(State(db.clone()), Json(booking(guest, room))).await)["id"].as_i64().unwrap();
+        val(create_rate(State(db.clone()), rule(100)).await); // later rules do not reprice it
+        assert_eq!(val(invoice(State(db.clone()), Path(b)).await)["grand_total_cents"], 40_000);
+        val(change_stay(State(db.clone()), Path(b), Json(StayChange { room_id: None, check_out: Some("2026-12-26".into()) })).await);
+        assert_eq!(val(invoice(State(db.clone()), Path(b)).await)["grand_total_cents"], 25_000);
+
+        val(record_payment(State(db.clone()), Json(NewPayment { booking_id: Some(b), order_id: None, amount_cents: 9_000, method: "cash".into(), reference: None })).await);
+        let refund = |a| Json(NewRefund { booking_id: Some(b), order_id: None, amount_cents: a, method: "cash".into(), reason: "deposit".into(), reference: None });
+        assert!(create_refund(State(db.clone()), refund(9_001)).await.is_err());
+        val(create_refund(State(db.clone()), refund(4_000)).await);
+        assert_eq!(val(invoice(State(db.clone()), Path(b)).await)["paid_cents"], 5_000);
+        let today: String = db.lock().unwrap().query_row("SELECT date('now', ?1)", [tz_mod()], |r| r.get(0)).unwrap();
+        assert_eq!(val(cashup(State(db.clone()), Query(Day { date: today })).await)["expected_cash_in_till_cents"], 5_000);
     }
 }

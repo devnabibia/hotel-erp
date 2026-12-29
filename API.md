@@ -107,3 +107,7 @@ chart, today, dashboard, payments, mpesa, card. `waiter` orders, payments, mpesa
 | `GET`/`POST /suppliers` | `{"name","phone?"}` | admin only |
 | `GET`/`POST /purchases` | `{"supplier_id","stock_item_id","qty","cost_cents"}` | admin only |
 | `POST /purchases/:id/receive` or `/cancel` | | receiving adds stock and records a `supplies` expense |
+| `GET`/`POST /rates` | `{"name","percent","start_date","end_date","weekends_only?"}` | admin only; prices new bookings and added nights |
+| `POST /rates/:id/delete` | | admin only |
+| `GET`/`POST /refunds` | `{"booking_id" or "order_id","amount_cents","method","reason","reference?"}` | admin only; records money returned |
+| `GET /reports/cashup?date=` | | admin only |

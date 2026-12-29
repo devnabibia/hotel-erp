@@ -69,7 +69,7 @@ th{font-size:13px}tbody tr:hover td{background:#6b4fbb0a}
 <script>
 let key=localStorage.getItem('erpkey')||'';document.getElementById('key').value=key;
 const $=id=>document.getElementById(id);
-const NUM=/(_id|_cents|_pct|qty|reorder_level|^id)$/;
+const NUM=/(_id|_cents|_pct|qty|reorder_level|percent|weekends_only|^id)$/;
 async function api(path,method='GET',body){
   const r=await fetch(path,{method,headers:{'x-api-key':key,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
   const j=await r.json().catch(()=>({}));
@@ -93,6 +93,9 @@ const V={
  Inventory:{get:'/inventory',forms:[['Add stock','/inventory',['name','unit','qty','reorder_level']]],row:[]},
  Suppliers:{get:'/suppliers',forms:[['Add supplier','/suppliers',['name','phone']]]},
  Purchases:{get:'/purchases',forms:[['New purchase order (total cost)','/purchases',['supplier_id','stock_item_id','qty','cost_cents']]],row:[['Receive','/purchases/{id}/receive'],['Cancel','/purchases/{id}/cancel']]},
+ Rates:{get:'/rates',forms:[['New rate rule (percent: 20 raises, -10 lowers; weekends only: 1 yes, 0 no)','/rates',['name','percent','start_date','end_date','weekends_only']]],row:[['Delete','/rates/{id}/delete']]},
+ Refunds:{get:'/refunds',forms:[['Record money returned (booking_id OR order_id)','/refunds',['booking_id','order_id','amount_cents','method','reason','reference']]]},
+ 'Cash-up':{forms:[['End of day','/reports/cashup?date={date}',['date'],'GET']]},
  Restock:{forms:[['Restock','/inventory/{stock_id}/restock',['stock_id','qty']]]},
  Housekeeping:{get:'/housekeeping',forms:[['Assign','/housekeeping/{task_id}/assign',['task_id','staff_id']]],row:[['Done','/housekeeping/{id}/done']]},
  Staff:{get:'/staff',forms:[['Add staff','/staff',['name','role','phone']]]},
@@ -124,6 +127,7 @@ async function printDoc(path){
       const s=d.stay||{};title='Invoice #'+d.booking_id;
       meta='Guest: '+esc(s.guest)+'<br>Room '+esc(s.room)+', '+esc(s.check_in)+' to '+esc(s.check_out);
       rows='<tr><td>Room: '+d.nights+' night(s) at '+KES(d.room_rate_cents)+'</td><td>1</td><td>'+KES(d.room_total_cents)+'</td></tr>'
+        +(d.rate_adjustment_cents?'<tr><td>Weekend or seasonal rate adjustment</td><td></td><td>'+KES(d.rate_adjustment_cents)+'</td></tr>':'')
         +d.restaurant_items.map(i=>'<tr><td>'+esc(i.name)+'</td><td>'+i.qty+'</td><td>'+KES(i.line_cents)+'</td></tr>').join('');
       totals='Total: <b>'+KES(d.grand_total_cents)+'</b><br>Paid: '+KES(d.paid_cents)+'<br>Balance due: <b>'+KES(d.balance_due_cents)+'</b>';
     }else{
@@ -170,10 +174,10 @@ const TABS={front_desk:['Today','Chart','Availability','Rooms','Guests','Booking
 const NAV_GROUPS=[
   ['Overview',['Dashboard']],
   ['Front desk',['Today','Chart','Availability','Guests','Bookings']],
-  ['Rooms',['Rooms','Housekeeping']],
+  ['Rooms',['Rooms','Housekeeping','Rates']],
   ['Restaurant',['Quick order','Kitchen','Orders','Menu']],
   ['Operations',['Inventory','Restock','Suppliers','Purchases','Staff','Shifts']],
-  ['Finance',['Payments','Mpesa','Card','Reports','Expenses','Payroll','Export']],
+  ['Finance',['Payments','Refunds','Cash-up','Mpesa','Card','Reports','Expenses','Payroll','Export']],
   ['Admin',['Users','Audit','Backup']]
 ];
 let allowedTabs=[],activeGroup='';
@@ -229,7 +233,7 @@ async function quickSum(){
   $('qn').onclick=()=>{qo=null;$('qsum').textContent='No order yet. Start one above.'};
 }
 let cur='Dashboard';
-const HEAD={Suppliers:['Stores','Suppliers','Who you buy from.'],Purchases:['Stores','Purchase orders','Receiving an order adds the stock and records the expense.'],Dashboard:['Overview','Dashboard','Rooms, orders and takings at a glance.'],Today:['Front desk','Today','Arrivals, departures and who is in house.'],Chart:['Front desk','Room chart','See which nights are sold.'],Availability:['Front desk','Availability','Find free rooms between two dates.'],Rooms:['Room management','Hotel rooms','See which rooms are free, occupied or waiting to be cleaned.'],Guests:['Front desk','Guests','Contact details and stay history.'],Bookings:['Front desk','Bookings','Reserve, check in and check out.'],Menu:['Restaurant','Menu','Dishes, prices and recipes.'],'Quick order':['Floor service','Quick order','Start an order, then tap dishes to add them.'],Kitchen:['Kitchen','Open tickets','This screen refreshes every 10 seconds.'],Orders:['Restaurant','Orders','Create, view and settle orders.'],Inventory:['Stores','Inventory','Stock on hand.'],Restock:['Stores','Restock','Add delivered stock.'],Housekeeping:['Rooms','Housekeeping','Assign and finish cleaning tasks.'],Staff:['Team','Staff','Who works here.'],Shifts:['Team','Shifts','Who is on and when.'],Reports:['Accounts','Reports','Sales and occupancy.'],Expenses:['Accounts','Expenses','Track operating costs.'],Mpesa:['Payments','M-Pesa','Send a PIN prompt to a guest’s phone.'],Card:['Payments','Card','Create a checkout link.'],Payments:['Payments','Payments','Money collected.'],Payroll:['Accounts','Payroll','Salaries and payslips.'],Export:['Accounts','Export','Download records as CSV.'],Audit:['Admin','Audit log','Who changed what.'],Backup:['Admin','Backup','Save a copy of the database.'],Users:['Admin','Users','Accounts and roles.']};
+const HEAD={Rates:['Rooms','Weekend and seasonal rates','Applies to new bookings and added nights. Weekends are Friday and Saturday nights; the newest matching rule wins.'],Refunds:['Payments','Refunds','Records money you returned. It does not send money.'],'Cash-up':['Accounts','Daily cash-up','Money in and out for one day. The till figure excludes your opening float.'],Suppliers:['Stores','Suppliers','Who you buy from.'],Purchases:['Stores','Purchase orders','Receiving an order adds the stock and records the expense.'],Dashboard:['Overview','Dashboard','Rooms, orders and takings at a glance.'],Today:['Front desk','Today','Arrivals, departures and who is in house.'],Chart:['Front desk','Room chart','See which nights are sold.'],Availability:['Front desk','Availability','Find free rooms between two dates.'],Rooms:['Room management','Hotel rooms','See which rooms are free, occupied or waiting to be cleaned.'],Guests:['Front desk','Guests','Contact details and stay history.'],Bookings:['Front desk','Bookings','Reserve, check in and check out.'],Menu:['Restaurant','Menu','Dishes, prices and recipes.'],'Quick order':['Floor service','Quick order','Start an order, then tap dishes to add them.'],Kitchen:['Kitchen','Open tickets','This screen refreshes every 10 seconds.'],Orders:['Restaurant','Orders','Create, view and settle orders.'],Inventory:['Stores','Inventory','Stock on hand.'],Restock:['Stores','Restock','Add delivered stock.'],Housekeeping:['Rooms','Housekeeping','Assign and finish cleaning tasks.'],Staff:['Team','Staff','Who works here.'],Shifts:['Team','Shifts','Who is on and when.'],Reports:['Accounts','Reports','Sales and occupancy.'],Expenses:['Accounts','Expenses','Track operating costs.'],Mpesa:['Payments','M-Pesa','Send a PIN prompt to a guest’s phone.'],Card:['Payments','Card','Create a checkout link.'],Payments:['Payments','Payments','Money collected.'],Payroll:['Accounts','Payroll','Salaries and payslips.'],Export:['Accounts','Export','Download records as CSV.'],Audit:['Admin','Audit log','Who changed what.'],Backup:['Admin','Backup','Save a copy of the database.'],Users:['Admin','Users','Accounts and roles.']};
 const count=t=>{$('count').textContent=t||'';$('count').hidden=!t};
 function drawRooms(d){
   count(d.filter(r=>r.status==='available').length+' free');
