@@ -1,0 +1,20 @@
+# Usage: copy .env.example to .env, fill it in, then: docker compose up -d --build
+services:
+  erp:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - erp-data:/data
+  caddy:                      # HTTPS certificates are fetched automatically
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+volumes:
+  erp-data:
+  caddy-data:

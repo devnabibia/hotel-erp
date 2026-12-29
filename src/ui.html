@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hotel &amp; Restaurant ERP</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#f6f8fb;--fg:#0f2350;--mute:#5b6885;--card:#fff;--line:#dde3ee;--bar:#fff;--hero:#0f2350;--blue:#1d6fe0;--teal:#12a7a0;--mint:#d7f3f1;--mint-fg:#0b6b66;--dot:#2dd4bf;--serif:'Playfair Display',Georgia,serif}
+*{box-sizing:border-box}body{margin:0;font:14px 'DM Sans',system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+[hidden]{display:none!important}
+header{display:flex;gap:18px;align-items:center;padding:12px max(16px,calc((100% - 1140px)/2));background:var(--bar);color:var(--hero);border-bottom:3px solid var(--teal);flex-wrap:wrap}
+.brand{font:700 21px var(--serif);display:flex;gap:8px;align-items:center}
+nav{display:flex;gap:2px;flex-wrap:wrap;flex:1;min-width:0}
+nav button{background:none;border:0;color:var(--hero);font-weight:500}nav button:hover{background:#1d6fe012}nav button.on{background:#1d6fe01f;color:#0b4fb0}
+.user{display:flex;gap:12px;align-items:center;margin-left:auto}#who{text-align:right;font-weight:700}#who small{color:inherit;display:block;font-weight:400;opacity:.7}
+#logout{border-radius:99px;background:var(--hero);color:#fff;border:0;padding:7px 18px;font-weight:700}
+main{padding:20px 16px;max-width:1140px;margin:auto}
+.hero{background:var(--hero);color:#fff;border-radius:18px;padding:20px 22px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.hero .tag{display:inline-block;border:1px solid #ffffff30;background:#ffffff12;border-radius:99px;padding:3px 10px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.hero h1{font-size:25px;margin:10px 0 4px}.hero p{margin:0;opacity:.82}
+#count{border:1px solid #ffffff25;background:#ffffff12;border-radius:99px;padding:7px 14px;font-weight:700}#count:before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--dot);margin-right:7px}
+button,input{font:inherit;padding:8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--fg)}
+button{cursor:pointer}button.go{background:var(--hero);color:#fff;border-color:var(--hero);font-weight:700}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 12px}form strong{margin-right:4px}
+#auth{max-width:360px;margin:8vh auto;display:flex;flex-direction:column;gap:10px}#auth h1{font:700 26px var(--serif);margin:0 0 4px}#auth details input{width:100%;margin:8px 0}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line)}th{color:var(--mute);font-weight:500}td button{margin:2px 4px 2px 0;padding:5px 10px}
+.scroll{overflow-x:auto}small{color:var(--mute)}h3{font:600 19px var(--serif)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:14px}.tile{padding:16px 12px;font-size:15px;border-radius:14px;text-align:left}.tile:hover{border-color:var(--hero)}
+.room{margin:0;position:relative}.room .no{font:600 22px var(--serif);display:block;margin-bottom:8px}.room button{display:block;margin-top:10px;width:100%}
+.pill{position:absolute;top:12px;right:12px;border-radius:99px;padding:3px 10px;font-size:12px;font-weight:700;background:var(--mint);color:var(--mint-fg)}.pill.occupied{background:#f3e3dc;color:#7a3218}.pill.cleaning{background:#fdf0cf;color:#765200}
+#out.bare{background:none;border:0;padding:0}
+@media(max-width:700px){input,button{font-size:16px;padding:10px}form input{flex:1 1 140px}nav{order:3;flex:1 0 100%;flex-wrap:nowrap;overflow-x:auto}nav button{white-space:nowrap}main{padding:10px}}pre{margin:0;white-space:pre-wrap}#msg{color:var(--mint-fg);min-height:1.2em;margin-bottom:6px}.err{color:#b4232c!important}
+</style></head><body>
+<header><span class="brand"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#1d6fe0" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 17a7 7 0 0 1 14 0M12 10V7M10 7h4"/><path stroke="#12a7a0" d="M3 20h18"/></svg>Hotel ERP</span><nav id="nav"></nav><div class="user" hidden><span id="who"></span><button id="logout">Logout</button></div></header>
+<main><div id="msg" role="status"></div>
+<div id="auth" class="card"><h1>Sign in</h1><input id="uname" placeholder="user name" autocomplete="username"><input id="pw" type="password" placeholder="password" autocomplete="current-password"><button id="login" class="go">Sign in</button><details><summary>Use an API key instead</summary><input id="key" type="password" placeholder="API key or session token"><button id="save">Use key</button></details></div>
+<div id="app" hidden><section class="hero"><div><span class="tag" id="tag"></span><h1 id="title"></h1><p id="sub"></p></div><span id="count" hidden></span></section>
+<div id="forms"></div><div class="card scroll" id="out"></div></div></main>
+<script>
+let key=localStorage.getItem('erpkey')||'';document.getElementById('key').value=key;
+const $=id=>document.getElementById(id);
+const NUM=/(_id|_cents|_pct|qty|reorder_level|^id)$/;
+async function api(path,method='GET',body){
+  const r=await fetch(path,{method,headers:{'x-api-key':key,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j;
+}
+// [label, path, fields, method]; {field} in path is filled from the form
+const V={
+ Dashboard:{get:'/dashboard'},
+ Today:{today:true},
+ Chart:{chart:true},
+ Availability:{forms:[['Free rooms between dates','/availability?from={from}&to={to}',['from','to'],'GET']]},
+ Rooms:{get:'/rooms',forms:[['Add room','/rooms',['number','kind','rate_cents']]],row:[['Ready','/rooms/{id}/ready']]},
+ Guests:{get:'/guests',forms:[['Add guest','/guests',['name','phone','email']]]},
+ Bookings:{get:'/bookings',forms:[['Book room','/bookings',['guest_id','room_id','check_in','check_out']]],
+  row:[['Check in','/bookings/{id}/checkin'],['Check out','/bookings/{id}/checkout'],['Cancel','/bookings/{id}/cancel'],['Invoice','/bookings/{id}/invoice','GET'],['Print invoice','/bookings/{id}/invoice','PRINT']]},
+ Menu:{get:'/menu',forms:[['Add item','/menu',['name','category','price_cents']],['Set recipe','/menu/{menu_id}/recipe',['menu_id','stock_item_id','qty_per_unit']]]},
+ 'Quick order':{quick:true},
+ Kitchen:{kitchen:true},
+ Orders:{forms:[['New order','/orders',['booking_id','table_no']],['Add item','/orders/{order_id}/items',['order_id','menu_item_id','qty']],
+  ['View order','/orders/{order_id}',['order_id'],'GET'],['Print receipt','/orders/{order_id}',['order_id'],'PRINT'],['Pay table order','/orders/{order_id}/pay',['order_id']]]},
+ Inventory:{get:'/inventory',forms:[['Add stock','/inventory',['name','unit','qty','reorder_level']]],row:[]},
+ Restock:{forms:[['Restock','/inventory/{stock_id}/restock',['stock_id','qty']]]},
+ Housekeeping:{get:'/housekeeping',forms:[['Assign','/housekeeping/{task_id}/assign',['task_id','staff_id']]],row:[['Done','/housekeeping/{id}/done']]},
+ Staff:{get:'/staff',forms:[['Add staff','/staff',['name','role','phone']]]},
+ Shifts:{get:'/shifts',forms:[['Add shift','/shifts',['staff_id','day','start','end']]]},
+ Reports:{get:'/reports/revenue',forms:[['Sales and occupancy for a period (to is exclusive)','/reports/summary?from={from}&to={to}',['from','to'],'GET']]},
+ Mpesa:{get:'/mpesa/requests',forms:[['Send M-Pesa prompt (booking_id OR order_id; amount in cents, multiple of 100)','/mpesa/stk',['booking_id','order_id','phone','amount_cents']]]},
+ Card:{get:'/card/requests',forms:[['Create card checkout link (booking_id OR order_id; amount in cents)','/card/checkout',['booking_id','order_id','amount_cents']]]},
+ Payments:{get:'/payments',forms:[['Record payment (method: cash, card or mpesa)','/payments',['booking_id','order_id','amount_cents','method','reference']]]},
+ Payroll:{get:'/payroll',forms:[['Set salary','/payroll/salary',['staff_id','monthly_cents']],['Run payroll','/payroll/run',['month','deduction_pct']]]},
+ Export:{export:['bookings','payments','orders','guests','menu_items','stock_items','mpesa_requests','payslips','audit_log']},
+ Audit:{get:'/audit'},
+ Backup:{forms:[['Back up the database now (admin)','/admin/backup',[]]]},
+ Users:{get:'/users',forms:[['Create user (role: admin, front_desk, waiter, housekeeping)','/users',['name','role','password']],['Set password','/users/{user_id}/password',['user_id','password']]]},
+};
+const KES=c=>'KES '+(c/100).toLocaleString('en-KE',{minimumFractionDigits:2});
+const esc=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function printDoc(path){
+  const w=window.open('','_blank');if(!w){say('Allow pop-ups to print.',1);return}
+  try{
+    const d=await api(path);let title,meta,rows,totals;
+    if(d.room_total_cents!==undefined){
+      const s=d.stay||{};title='Invoice #'+d.booking_id;
+      meta='Guest: '+esc(s.guest)+'<br>Room '+esc(s.room)+', '+esc(s.check_in)+' to '+esc(s.check_out);
+      rows='<tr><td>Room: '+d.nights+' night(s) at '+KES(d.room_rate_cents)+'</td><td>1</td><td>'+KES(d.room_total_cents)+'</td></tr>'
+        +d.restaurant_items.map(i=>'<tr><td>'+esc(i.name)+'</td><td>'+i.qty+'</td><td>'+KES(i.line_cents)+'</td></tr>').join('');
+      totals='Total: <b>'+KES(d.grand_total_cents)+'</b><br>Paid: '+KES(d.paid_cents)+'<br>Balance due: <b>'+KES(d.balance_due_cents)+'</b>';
+    }else{
+      title='Receipt - order #'+d.order.id;meta=d.order.table_no?'Table '+esc(d.order.table_no):'Charged to room';
+      rows=d.items.map(i=>'<tr><td>'+esc(i.name)+'</td><td>'+i.qty+'</td><td>'+KES(i.line_cents)+'</td></tr>').join('');
+      totals='Total: <b>'+KES(d.total_cents)+'</b>';
+    }
+    const vat=d.vat_pct>0?'<br>Includes VAT ('+d.vat_pct+'%): '+KES(d.vat_included_cents):'';
+    w.document.write('<!doctype html><title>'+title+'</title><style>body{font:14px system-ui,sans-serif;max-width:640px;margin:24px auto;color:#111}table{width:100%;border-collapse:collapse;margin:14px 0}th,td{text-align:left;padding:6px;border-bottom:1px solid #ccc}td:last-child,th:last-child{text-align:right}</style><h1>'+esc(d.hotel_name)+'</h1><h2>'+title+'</h2><p>'+meta+'</p><table><tr><th>Item</th><th>Qty</th><th>Amount</th></tr>'+rows+'</table><p>'+totals+vat+'</p><p style="color:#666">'+new Date().toLocaleString()+'</p>');
+    w.document.close();w.focus();w.print();
+  }catch(e){w.close();say(e.message,1)}
+}
+async function dl(t){try{const r=await fetch('/export/'+t,{headers:{'x-api-key':key}});
+  if(!r.ok)throw new Error((await r.json()).error||r.status);
+  const u=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=u;a.download=t+'.csv';a.click();URL.revokeObjectURL(u)}catch(e){say(e.message,1)}}
+async function renderToday(){
+  const t=new Date(),iso=t.getFullYear()+'-'+String(t.getMonth()+1).padStart(2,'0')+'-'+String(t.getDate()).padStart(2,'0');
+  try{const d=await api('/today?date='+iso);
+    const sec=(h,a)=>'<h3>'+h+' ('+a.length+')</h3>'+(a.length?'<table><tr>'+Object.keys(a[0]).map(k=>'<th>'+k+'</th>').join('')+'</tr>'+a.map(r=>'<tr>'+Object.keys(a[0]).map(k=>'<td>'+esc(r[k])+'</td>').join('')+'</tr>').join('')+'</table>':'<p><small>None</small></p>');
+    $('out').innerHTML='<p>Date: <b>'+esc(d.date)+'</b> &middot; rooms waiting to be cleaned: <b>'+d.housekeeping_pending+'</b></p>'
+      +sec('Arriving today',d.arrivals)+sec('Departing today',d.departures)+sec('Overdue departures (still checked in)',d.overdue_departures)
+      +sec('Late arrivals (reserved, not checked in)',d.late_arrivals)+sec('In house',d.in_house);say('');
+  }catch(e){say(e.message,1)}
+}
+function renderChart(){
+  const iso=t=>t.toISOString().slice(0,10),a=new Date(),b=new Date();b.setDate(b.getDate()+14);
+  const fm=document.createElement('form');fm.className='card';
+  fm.innerHTML='<strong>Room chart</strong><input name="from" value="'+iso(a)+'"><input name="to" value="'+iso(b)+'"><button class="go">Show</button>';
+  fm.onsubmit=async e=>{e.preventDefault();try{drawChart(await api('/chart?from='+fm.elements.from.value+'&to='+fm.elements.to.value));say('')}catch(x){say(x.message,1)}};
+  $('forms').appendChild(fm);fm.requestSubmit();
+}
+function drawChart(d){
+  const days=[];for(let t=new Date(d.from+'T12:00:00Z');t.toISOString().slice(0,10)<d.to;t.setUTCDate(t.getUTCDate()+1))days.push(t.toISOString().slice(0,10));
+  const col={reserved:'#e3a008',checked_in:'#1f9d55',checked_out:'#8892a0'};
+  let h='<table style="table-layout:fixed;min-width:'+(110+days.length*46)+'px"><tr><th style="width:110px">Room</th>'+days.map(x=>'<th style="width:46px;font-size:11px">'+x.slice(8)+'/'+x.slice(5,7)+'</th>').join('')+'</tr>';
+  d.rooms.forEach(r=>{h+='<tr><td><b>'+esc(r.number)+'</b> <small>'+esc(r.kind)+'</small></td>';
+    days.forEach(day=>{const b=d.bookings.find(k=>k.room_id===r.id&&k.check_in<=day&&day<k.check_out);
+      h+=b?'<td title="'+esc(b.guest)+' ('+b.status+', '+b.check_in+' to '+b.check_out+')" style="background:'+col[b.status]+';color:#fff;font-size:11px;overflow:hidden;white-space:nowrap;padding:2px">'+((b.check_in===day||day===days[0])?esc(String(b.guest).split(' ')[0]):'')+'</td>':'<td></td>'});
+    h+='</tr>'});
+  $('out').innerHTML=h+'</table><p><small><span style="color:#e3a008">&#9632;</span> reserved <span style="color:#1f9d55">&#9632;</span> checked in <span style="color:#8892a0">&#9632;</span> checked out. Each shaded cell is one night; the checkout day shows as free.</small></p>';
+}
+const TABS={front_desk:['Today','Chart','Availability','Rooms','Guests','Bookings','Payments','Mpesa','Card','Dashboard'],
+  waiter:['Quick order','Kitchen','Orders','Menu','Payments'],housekeeping:['Housekeeping','Rooms'],kitchen:['Kitchen']};
+async function start(){
+  try{const me=await api('/me');const tabs=TABS[me.role]||Object.keys(V);
+    $('nav').innerHTML=tabs.map(k=>'<button data-k="'+k+'">'+k+'</button>').join('');
+    $('who').innerHTML=esc(me.name)+'<small>'+esc(me.role.replace('_',' '))+'</small>';cur=tabs[0];say('');
+    $('auth').hidden=true;$('app').hidden=false;document.querySelector('.user').hidden=false;
+    document.querySelector('nav button').classList.add('on');load()}catch(e){say(e.message,1)}
+}
+let kt=null; // kitchen screen refresh timer
+async function kitchenDraw(){
+  try{const d=await api('/kitchen');const next={new:['preparing','Start'],preparing:['ready','Ready'],ready:['served','Served']};
+    $('out').innerHTML=d.length?'<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">'+d.map(t=>{const n=next[t.status]||['served','Done'];
+      return '<div class="card"><b>#'+t.order_id+' &middot; '+esc(t.where_to)+'</b> <small>'+esc(t.status)+'</small><ul>'+t.items.map(i=>'<li>'+esc(i.name)+' x'+i.qty+'</li>').join('')+'</ul><button class="go" data-o="'+t.order_id+'" data-s="'+n[0]+'">'+n[1]+'</button></div>'}).join('')+'</div>':'<p>No open orders. This screen refreshes every 10 seconds.</p>';
+    $('out').querySelectorAll('button[data-o]').forEach(b=>b.onclick=async()=>{try{await api('/kitchen/'+b.dataset.o+'/'+b.dataset.s,'POST');kitchenDraw()}catch(e){say(e.message,1)}});
+  }catch(e){say(e.message,1)}
+}
+let qo=null; // the waiter's current order
+async function renderQuick(){
+  const f=document.createElement('form');f.className='card';
+  f.innerHTML='<strong>New order</strong><input name="table_no" placeholder="table no"><input name="booking_id" placeholder="or room booking id"><button class="go">Start</button>';
+  f.onsubmit=async e=>{e.preventDefault();const t=f.elements.table_no.value.trim(),b=f.elements.booking_id.value.trim();
+    try{const r=await api('/orders','POST',b?{booking_id:Number(b)}:{table_no:t});qo={id:r.id,room:!!b};say('Order #'+r.id+' started');await quickSum()}catch(x){say(x.message,1)}};
+  $('forms').appendChild(f);
+  let menu=[];try{menu=await api('/menu')}catch(e){say(e.message,1);return}
+  const cats={};menu.forEach(i=>(cats[i.category]=cats[i.category]||[]).push(i));
+  let h='<div id="qsum" class="card">No order yet. Start one above.</div>';
+  Object.keys(cats).forEach(c=>{h+='<h3>'+esc(c)+'</h3><div class="grid">'+cats[c].map(i=>'<button class="tile" data-i="'+i.id+'">'+esc(i.name)+'<br><small>'+KES(i.price_cents)+'</small></button>').join('')+'</div>'});
+  $('out').innerHTML=h;
+  $('out').querySelectorAll('.tile').forEach(b=>b.onclick=async()=>{if(!qo){say('Start an order first.',1);return}
+    try{await api('/orders/'+qo.id+'/items','POST',{menu_item_id:Number(b.dataset.i),qty:1});await quickSum()}catch(e){say(e.message,1)}});
+  if(qo)quickSum();
+}
+async function quickSum(){
+  const d=await api('/orders/'+qo.id);
+  $('qsum').innerHTML='<b>Order #'+qo.id+(qo.room?' (charged to room)':'')+'</b><table>'+d.items.map(i=>'<tr><td>'+esc(i.name)+' x'+i.qty+'</td><td>'+KES(i.line_cents)+'</td><td><button data-v="'+i.item_id+'">Remove</button></td></tr>').join('')
+    +'</table><p>Total: <b>'+KES(d.total_cents)+'</b></p><button id="qp">Print receipt</button> '+(qo.room?'':'<button id="qc" class="go">Paid in cash</button> ')+'<button id="qn">New order</button>';
+  $('qsum').querySelectorAll('button[data-v]').forEach(b=>b.onclick=async()=>{try{await api('/orders/'+qo.id+'/items/'+b.dataset.v+'/void','POST');say('Item removed.');await quickSum()}catch(e){say(e.message,1)}});
+  $('qp').onclick=()=>printDoc('/orders/'+qo.id);
+  if($('qc'))$('qc').onclick=async()=>{try{await api('/payments','POST',{order_id:qo.id,amount_cents:d.total_cents,method:'cash'});say('Paid. Order closed.');qo=null;$('qsum').textContent='Paid. Start a new order above.'}catch(e){say(e.message,1)}};
+  $('qn').onclick=()=>{qo=null;$('qsum').textContent='No order yet. Start one above.'};
+}
+let cur='Dashboard';
+const HEAD={Dashboard:['Overview','Dashboard','Rooms, orders and takings at a glance.'],Today:['Front desk','Today','Arrivals, departures and who is in house.'],Chart:['Front desk','Room chart','See which nights are sold.'],Availability:['Front desk','Availability','Find free rooms between two dates.'],Rooms:['Room management','Hotel rooms','See which rooms are free, occupied or waiting to be cleaned.'],Guests:['Front desk','Guests','Guest contact details.'],Bookings:['Front desk','Bookings','Reserve, check in and check out.'],Menu:['Restaurant','Menu','Dishes, prices and recipes.'],'Quick order':['Floor service','Quick order','Start an order, then tap dishes to add them.'],Kitchen:['Kitchen','Open tickets','This screen refreshes every 10 seconds.'],Orders:['Restaurant','Orders','Create, view and settle orders.'],Inventory:['Stores','Inventory','Stock on hand.'],Restock:['Stores','Restock','Add delivered stock.'],Housekeeping:['Rooms','Housekeeping','Assign and finish cleaning tasks.'],Staff:['Team','Staff','Who works here.'],Shifts:['Team','Shifts','Who is on and when.'],Reports:['Accounts','Reports','Sales and occupancy.'],Mpesa:['Payments','M-Pesa','Send a PIN prompt to a guest’s phone.'],Card:['Payments','Card','Create a checkout link.'],Payments:['Payments','Payments','Money collected.'],Payroll:['Accounts','Payroll','Salaries and payslips.'],Export:['Accounts','Export','Download records as CSV.'],Audit:['Admin','Audit log','Who changed what.'],Backup:['Admin','Backup','Save a copy of the database.'],Users:['Admin','Users','Accounts and roles.']};
+const count=t=>{$('count').textContent=t||'';$('count').hidden=!t};
+function drawRooms(d){
+  count(d.filter(r=>r.status==='available').length+' free');
+  if(!d.length){$('out').textContent='No rooms yet. Add one above.';return}
+  $('out').className='bare';
+  $('out').innerHTML='<div class="grid">'+d.map(r=>'<div class="card room"><span class="no">'+esc(r.number)+'</span><span class="pill '+esc(r.status)+'">'+esc(r.status==='available'?'free':r.status)+'</span><div>'+esc(r.kind)+'</div><small>'+KES(r.rate_cents)+' a night</small>'+(r.status==='cleaning'?'<button data-r="'+Number(r.id)+'">Mark ready</button>':'')+'</div>').join('')+'</div>';
+  $('out').querySelectorAll('button[data-r]').forEach(b=>b.onclick=()=>act('/rooms/'+b.dataset.r+'/ready','POST'));
+}
+function stats(d){
+  $('out').className='bare';
+  $('out').innerHTML='<div class="grid">'+Object.entries(d).map(([k,v])=>'<div class="card room"><small>'+esc(k.replace(/_cents$/,'').replace(/_/g,' '))+'</small><span class="no">'+esc(k.endsWith('_cents')?KES(v):v)+'</span></div>').join('')+'</div>';
+}
+const say=(t,e)=>{$('msg').textContent=t;$('msg').className=e?'err':''};
+function show(d){
+  const o=$('out');o.innerHTML='';
+  if(Array.isArray(d)&&d.length&&typeof d[0]==='object'){
+    const cols=Object.keys(d[0]);const t=document.createElement('table');
+    t.innerHTML='<tr>'+cols.map(c=>'<th>'+esc(c.replace(/_/g,' '))+'</th>').join('')+'<th></th></tr>';
+    d.forEach(r=>{const tr=document.createElement('tr');
+      tr.innerHTML=cols.map(c=>'<td>'+esc(r[c])+'</td>').join('');
+      const td=document.createElement('td');
+      (V[cur].row||[]).forEach(([l,p,m])=>{const b=document.createElement('button');b.textContent=l;
+        b.onclick=()=>m==='PRINT'?printDoc(p.replace('{id}',r.id)):act(p.replace('{id}',r.id),m||'POST');td.appendChild(b)});
+      tr.appendChild(td);t.appendChild(tr)});
+    o.appendChild(t);
+  }else{const p=document.createElement('pre');p.textContent=Array.isArray(d)?'No records yet.':JSON.stringify(d,null,2);o.appendChild(p)}
+}
+async function act(path,method,body){
+  try{const d=await api(path,method,body);say('Done.');
+    if(method==='GET')show(d);else load()}catch(e){say(e.message,1)}
+}
+async function load(){
+  if(kt){clearInterval(kt);kt=null}
+  const v=V[cur];$('forms').innerHTML='';say('');count('');$('out').className='card scroll';$('out').textContent='';
+  const [tag,title,sub]=HEAD[cur];$('tag').textContent=tag;$('title').textContent=title;$('sub').textContent=sub;
+  if(v.kitchen){kitchenDraw();kt=setInterval(()=>{if(cur==='Kitchen')kitchenDraw()},10000);return}
+  if(v.quick){renderQuick();return}
+  if(v.today){renderToday();return}
+  if(v.chart){renderChart();return}
+  if(v.export){const o=$('out');o.innerHTML='';say('');v.export.forEach(t=>{const b=document.createElement('button');b.textContent='Download '+t+'.csv';b.onclick=()=>dl(t);o.appendChild(b);o.appendChild(document.createTextNode(' '))});return}
+  (v.forms||[]).forEach(([label,path,fields,method])=>{
+    const f=document.createElement('form');f.className='card';
+    f.innerHTML='<strong>'+label+'</strong>'+fields.map(x=>'<input name="'+x+'" placeholder="'+x+(/date|check_|day/.test(x)?' (YYYY-MM-DD)':'')+'">').join('')+'<button class="go">Go</button>';
+    f.onsubmit=e=>{e.preventDefault();const body={};let p=path;
+      fields.forEach(n=>{const val=f.elements[n].value.trim();if(path.includes('{'+n+'}'))p=p.replace('{'+n+'}',val);
+        else if(val!=='')body[n]=NUM.test(n)?Number(val):val});
+      if(method==='PRINT')printDoc(p);else act(p,method||'POST',(method||'POST')==='GET'?undefined:body)};
+    $('forms').appendChild(f)});
+  if(v.get){try{const tab=cur,d=await api(v.get);if(tab!==cur)return;if(tab==='Rooms')drawRooms(d);else if(tab==='Dashboard')stats(d);else show(d)}catch(e){say(e.message,1)}}else{$('out').textContent='Use a form above.'}
+}
+$('nav').onclick=e=>{const k=e.target.dataset.k;if(!k)return;cur=k;
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.k===k));load()};
+$('save').onclick=()=>{key=$('key').value.trim();localStorage.setItem('erpkey',key);start()};
+$('login').onclick=async()=>{try{const r=await fetch('/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:$('uname').value.trim(),password:$('pw').value})});const j=await r.json();if(!r.ok)throw new Error(j.error);key=j.token;$('key').value=key;localStorage.setItem('erpkey',key);$('pw').value='';start()}catch(e){say(e.message,1)}};
+$('logout').onclick=()=>{localStorage.removeItem('erpkey');location.reload()};
+$('pw').onkeydown=e=>{if(e.key==='Enter')$('login').click()};
+if(key)start();
+</script></body></html>
