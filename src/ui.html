@@ -70,11 +70,12 @@ const V={
  Staff:{get:'/staff',forms:[['Add staff','/staff',['name','role','phone']]]},
  Shifts:{get:'/shifts',forms:[['Add shift','/shifts',['staff_id','day','start','end']]]},
  Reports:{get:'/reports/revenue',forms:[['Sales and occupancy for a period (to is exclusive)','/reports/summary?from={from}&to={to}',['from','to'],'GET']]},
+ Expenses:{get:'/expenses',forms:[['Record expense','/expenses',['category','description','amount_cents','expense_date','payment_method']]]},
  Mpesa:{get:'/mpesa/requests',forms:[['Send M-Pesa prompt (booking_id OR order_id; amount in cents, multiple of 100)','/mpesa/stk',['booking_id','order_id','phone','amount_cents']]]},
  Card:{get:'/card/requests',forms:[['Create card checkout link (booking_id OR order_id; amount in cents)','/card/checkout',['booking_id','order_id','amount_cents']]]},
  Payments:{get:'/payments',forms:[['Record payment (method: cash, card or mpesa)','/payments',['booking_id','order_id','amount_cents','method','reference']]]},
  Payroll:{get:'/payroll',forms:[['Set salary','/payroll/salary',['staff_id','monthly_cents']],['Run payroll','/payroll/run',['month','deduction_pct']]]},
- Export:{export:['bookings','payments','orders','guests','menu_items','stock_items','mpesa_requests','payslips','audit_log']},
+ Export:{export:['bookings','payments','orders','guests','menu_items','stock_items','mpesa_requests','payslips','expenses','audit_log']},
  Audit:{get:'/audit'},
  Backup:{forms:[['Back up the database now (admin)','/admin/backup',[]]]},
  Users:{get:'/users',forms:[['Create user (role: admin, front_desk, waiter, housekeeping)','/users',['name','role','password']],['Set password','/users/{user_id}/password',['user_id','password']]]},
@@ -138,7 +139,7 @@ const NAV_GROUPS=[
   ['Rooms',['Rooms','Housekeeping']],
   ['Restaurant',['Quick order','Kitchen','Orders','Menu']],
   ['Operations',['Inventory','Restock','Staff','Shifts']],
-  ['Finance',['Payments','Mpesa','Card','Reports','Payroll','Export']],
+  ['Finance',['Payments','Mpesa','Card','Reports','Expenses','Payroll','Export']],
   ['Admin',['Users','Audit','Backup']]
 ];
 let allowedTabs=[],activeGroup='';
@@ -194,7 +195,7 @@ async function quickSum(){
   $('qn').onclick=()=>{qo=null;$('qsum').textContent='No order yet. Start one above.'};
 }
 let cur='Dashboard';
-const HEAD={Dashboard:['Overview','Dashboard','Rooms, orders and takings at a glance.'],Today:['Front desk','Today','Arrivals, departures and who is in house.'],Chart:['Front desk','Room chart','See which nights are sold.'],Availability:['Front desk','Availability','Find free rooms between two dates.'],Rooms:['Room management','Hotel rooms','See which rooms are free, occupied or waiting to be cleaned.'],Guests:['Front desk','Guests','Guest contact details.'],Bookings:['Front desk','Bookings','Reserve, check in and check out.'],Menu:['Restaurant','Menu','Dishes, prices and recipes.'],'Quick order':['Floor service','Quick order','Start an order, then tap dishes to add them.'],Kitchen:['Kitchen','Open tickets','This screen refreshes every 10 seconds.'],Orders:['Restaurant','Orders','Create, view and settle orders.'],Inventory:['Stores','Inventory','Stock on hand.'],Restock:['Stores','Restock','Add delivered stock.'],Housekeeping:['Rooms','Housekeeping','Assign and finish cleaning tasks.'],Staff:['Team','Staff','Who works here.'],Shifts:['Team','Shifts','Who is on and when.'],Reports:['Accounts','Reports','Sales and occupancy.'],Mpesa:['Payments','M-Pesa','Send a PIN prompt to a guest’s phone.'],Card:['Payments','Card','Create a checkout link.'],Payments:['Payments','Payments','Money collected.'],Payroll:['Accounts','Payroll','Salaries and payslips.'],Export:['Accounts','Export','Download records as CSV.'],Audit:['Admin','Audit log','Who changed what.'],Backup:['Admin','Backup','Save a copy of the database.'],Users:['Admin','Users','Accounts and roles.']};
+const HEAD={Dashboard:['Overview','Dashboard','Rooms, orders and takings at a glance.'],Today:['Front desk','Today','Arrivals, departures and who is in house.'],Chart:['Front desk','Room chart','See which nights are sold.'],Availability:['Front desk','Availability','Find free rooms between two dates.'],Rooms:['Room management','Hotel rooms','See which rooms are free, occupied or waiting to be cleaned.'],Guests:['Front desk','Guests','Guest contact details.'],Bookings:['Front desk','Bookings','Reserve, check in and check out.'],Menu:['Restaurant','Menu','Dishes, prices and recipes.'],'Quick order':['Floor service','Quick order','Start an order, then tap dishes to add them.'],Kitchen:['Kitchen','Open tickets','This screen refreshes every 10 seconds.'],Orders:['Restaurant','Orders','Create, view and settle orders.'],Inventory:['Stores','Inventory','Stock on hand.'],Restock:['Stores','Restock','Add delivered stock.'],Housekeeping:['Rooms','Housekeeping','Assign and finish cleaning tasks.'],Staff:['Team','Staff','Who works here.'],Shifts:['Team','Shifts','Who is on and when.'],Reports:['Accounts','Reports','Sales and occupancy.'],Expenses:['Accounts','Expenses','Track operating costs.'],Mpesa:['Payments','M-Pesa','Send a PIN prompt to a guest’s phone.'],Card:['Payments','Card','Create a checkout link.'],Payments:['Payments','Payments','Money collected.'],Payroll:['Accounts','Payroll','Salaries and payslips.'],Export:['Accounts','Export','Download records as CSV.'],Audit:['Admin','Audit log','Who changed what.'],Backup:['Admin','Backup','Save a copy of the database.'],Users:['Admin','Users','Accounts and roles.']};
 const count=t=>{$('count').textContent=t||'';$('count').hidden=!t};
 function drawRooms(d){
   count(d.filter(r=>r.status==='available').length+' free');
