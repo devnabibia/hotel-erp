@@ -488,14 +488,42 @@ async fn pay_order(State(db): State<Db>, Path(id): Path<i64>) -> Res {
 async fn dashboard(State(db): State<Db>) -> Res {
     let c = db.lock().unwrap();
     let count = |sql: &str| -> rusqlite::Result<i64> { c.query_row(sql, [], |r| r.get(0)) };
+    let today: String = c.query_row("SELECT date('now', ?1)", [tz_mod()], |r| r.get(0))?;
+    let rooms_total = count("SELECT COUNT(*) FROM rooms")?;
+    let rooms_occupied = count("SELECT COUNT(*) FROM rooms WHERE status='occupied'")?;
+    let arrivals_today = c.query_row(
+        "SELECT COUNT(*) FROM bookings WHERE status='reserved' AND check_in=?1", [&today], |r| r.get::<_,i64>(0))?;
+    let departures_today = c.query_row(
+        "SELECT COUNT(*) FROM bookings WHERE status='checked_in' AND check_out=?1", [&today], |r| r.get::<_,i64>(0))?;
+    let overdue_departures = c.query_row(
+        "SELECT COUNT(*) FROM bookings WHERE status='checked_in' AND check_out<?1", [&today], |r| r.get::<_,i64>(0))?;
+    let in_house = c.query_row(
+        "SELECT COUNT(*) FROM bookings WHERE status='checked_in' AND check_in<=?1 AND check_out>?1", [&today], |r| r.get::<_,i64>(0))?;
+    let revenue_today: i64 = c.query_row(
+        "SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE date(created_at, ?1)=?2",
+        params![tz_mod(),today], |r| r.get(0))?;
+    let expenses_today: i64 = c.query_row(
+        "SELECT COALESCE(SUM(amount_cents),0) FROM expenses WHERE expense_date=?1", [&today], |r| r.get(0))?;
+    let paid_restaurant_cents = count(
+        "SELECT COALESCE(SUM(oi.qty*oi.unit_price_cents),0) FROM orders o
+         JOIN order_items oi ON oi.order_id=o.id WHERE o.status='paid'")?;
     Ok(Json(json!({
-        "rooms_total": count("SELECT COUNT(*) FROM rooms")?,
-        "rooms_occupied": count("SELECT COUNT(*) FROM rooms WHERE status='occupied'")?,
+        "date": today,
+        "rooms_total": rooms_total,
+        "rooms_occupied": rooms_occupied,
+        "rooms_available": count("SELECT COUNT(*) FROM rooms WHERE status='available'")?,
         "rooms_cleaning": count("SELECT COUNT(*) FROM rooms WHERE status='cleaning'")?,
+        "occupancy_pct": if rooms_total>0 {(rooms_occupied as f64/rooms_total as f64*100.0).round()} else {0.0},
+        "in_house": in_house,
+        "arrivals_today": arrivals_today,
+        "departures_today": departures_today,
+        "overdue_departures": overdue_departures,
         "open_orders": count("SELECT COUNT(*) FROM orders WHERE status='open'")?,
-        "paid_restaurant_cents": count(
-            "SELECT COALESCE(SUM(oi.qty*oi.unit_price_cents),0) FROM orders o
-             JOIN order_items oi ON oi.order_id=o.id WHERE o.status='paid'")?
+        "pending_housekeeping": count("SELECT COUNT(*) FROM housekeeping_tasks WHERE status='pending'")?,
+        "payments_today_cents": revenue_today,
+        "expenses_today_cents": expenses_today,
+        "net_cash_today_cents": revenue_today-expenses_today,
+        "paid_restaurant_cents": paid_restaurant_cents
     })))
 }
 
