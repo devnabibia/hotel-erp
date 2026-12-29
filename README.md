@@ -2,6 +2,10 @@
 
 Axum + SQLite. One binary, one `erp.db` file, built-in web UI.
 
+## Live website
+
+[Open Hotel ERP](https://hotel-erp-production-1809f768.up.railway.app)
+
 ## Run
     cargo run            # needs a recent stable Rust (rustup update)
     cargo test           # 3 end-to-end tests on an in-memory database
