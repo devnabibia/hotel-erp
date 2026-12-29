@@ -226,8 +226,40 @@ function stats(d){
   $('out').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{const k=b.dataset.go;const g=NAV_GROUPS.find(x=>x[1].includes(k));if(g){cur=k;setGroup(g[0])}});
 }
 const say=(t,e)=>{$('msg').textContent=t;$('msg').className=e?'err':''};
+function drawBookings(data){
+  const o=$('out');o.innerHTML='';
+  if(!data.length){o.textContent='No bookings yet.';return}
+  const toolbar=document.createElement('div');toolbar.className='card';
+  toolbar.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center';
+  const search=document.createElement('input');search.placeholder='Search guest, room or phone';search.style.flex='1 1 220px';
+  const filter=document.createElement('select');filter.innerHTML='<option value="all">All statuses</option><option value="reserved">Reserved</option><option value="checked_in">Checked in</option><option value="checked_out">Checked out</option><option value="cancelled">Cancelled</option>';
+  const summary=document.createElement('small');toolbar.append(search,filter,summary);o.appendChild(toolbar);
+  const wrap=document.createElement('div');wrap.style.overflowX='auto';o.appendChild(wrap);
+  function render(){
+    const q=search.value.toLowerCase().trim(),status=filter.value;
+    const rows=data.filter(r=>(status==='all'||r.status===status)&&[r.guest,r.phone,r.room,r.room_type,r.check_in,r.check_out].some(v=>String(v??'').toLowerCase().includes(q)));
+    summary.textContent=rows.length+' of '+data.length+' bookings';
+    const t=document.createElement('table');const head=document.createElement('tr');
+    ['Guest','Phone','Room','Dates','Nights','Rate / night','Status','Actions'].forEach(v=>{const th=document.createElement('th');th.textContent=v;head.appendChild(th)});t.appendChild(head);
+    rows.forEach(r=>{
+      const tr=document.createElement('tr');
+      const vals=[r.guest,r.phone||'—',r.room+' · '+r.room_type,r.check_in+' → '+r.check_out,r.nights,KES(r.rate_cents),r.status.replace('_',' ')];
+      vals.forEach((v,i)=>{const td=document.createElement('td');td.textContent=v; if(i===6)td.style.fontWeight='600';tr.appendChild(td)});
+      const actions=document.createElement('td');
+      const add=(label,fn)=>{const b=document.createElement('button');b.textContent=label;b.onclick=fn;actions.appendChild(b)};
+      if(r.status==='reserved'){add('Check in',()=>act('/bookings/'+r.id+'/checkin','POST'));add('Cancel',()=>{if(confirm('Cancel this booking?'))act('/bookings/'+r.id+'/cancel','POST')})}
+      if(r.status==='checked_in')add('Check out',()=>{if(confirm('Check out '+r.guest+'?'))act('/bookings/'+r.id+'/checkout','POST')});
+      add('Print invoice',()=>printDoc('/bookings/'+r.id+'/invoice'));
+      tr.appendChild(actions);t.appendChild(tr);
+    });
+    wrap.innerHTML='';wrap.appendChild(t);
+    if(!rows.length){const p=document.createElement('p');p.textContent='No bookings match this search.';wrap.appendChild(p)}
+  }
+  search.oninput=render;filter.onchange=render;render();
+}
 function show(d){
   const o=$('out');o.innerHTML='';
+  if(cur==='Bookings'&&Array.isArray(d)){drawBookings(d);return}
   if(Array.isArray(d)&&d.length&&typeof d[0]==='object'){
     const cols=Object.keys(d[0]);const t=document.createElement('table');
     t.innerHTML='<tr>'+cols.map(c=>'<th>'+esc(c.replace(/_/g,' '))+'</th>').join('')+'<th></th></tr>';
