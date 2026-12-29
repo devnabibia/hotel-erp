@@ -34,8 +34,34 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:9px 8px;
 .pill{position:absolute;top:12px;right:12px;border-radius:99px;padding:3px 10px;font-size:12px;font-weight:700;background:var(--mint);color:var(--mint-fg)}.pill.occupied{background:#f3e3dc;color:#7a3218}.pill.cleaning{background:#fdf0cf;color:#765200}
 #out.bare{background:none;border:0;padding:0}
 @media(max-width:700px){input,button{font-size:16px;padding:10px}form input{flex:1 1 140px}nav{order:3;flex:1 0 100%;flex-wrap:nowrap;overflow-x:auto}nav button{white-space:nowrap}main{padding:10px}}pre{margin:0;white-space:pre-wrap}#msg{color:var(--mint-fg);min-height:1.2em;margin-bottom:6px}.err{color:#b4232c!important}
+
+/* Theme: jacaranda and brass */
+:root{--bg:#f6f5f9;--fg:#231c36;--mute:#6b6580;--line:#e4e1ec;--hero:#2a1f45;--blue:#6b4fbb;--teal:#c8963e;--mint:#e3f1e8;--mint-fg:#24653f;--dot:#e0b25c}
+button,input,select{font:inherit;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)}
+button:hover{border-color:var(--blue)}button.go:hover{background:#43316b}
+.card{border-radius:12px}
+.hero{background:none;color:var(--fg);border-radius:0;padding:4px 0 14px;border-bottom:1px solid var(--line)}
+.hero .tag{display:none}.hero h1{font:700 30px var(--serif);margin:0 0 4px}.hero p{color:var(--mute);opacity:1}
+#count{background:var(--card);border-color:var(--line)}
+th{font-size:13px}tbody tr:hover td{background:#6b4fbb0a}
+#auth{border-top:4px solid var(--teal);padding:24px}
+.room{border-top:4px solid var(--teal)}.room .no{font-size:28px}
+.pill.occupied{background:#ece6fa;color:#4b3394}
+@media(min-width:900px){
+  body{padding-left:220px}
+  header{position:fixed;inset:0 auto 0 0;width:220px;flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:14px;padding:20px 14px;background:var(--hero);color:#fff;border:0;border-right:3px solid var(--teal);overflow-y:auto}
+  nav{flex:0 0 auto;flex-direction:column}
+  nav button,#subnav button{text-align:left;color:#d9d3ea;background:none;border:0}
+  nav button:hover,#subnav button:hover{background:#ffffff14}
+  nav button.on{background:#ffffff1f;color:#fff}
+  #subnav{flex:0 0 auto;flex-direction:column;flex-wrap:nowrap;gap:2px;padding:10px 0 0;border-top:1px solid #ffffff26}
+  #subnav button.on{background:var(--teal);color:#231c36;font-weight:700}
+  .user{margin:auto 0 0;justify-content:space-between}#who{text-align:left}
+  #logout{background:#fff;color:var(--hero)}
+  :focus-visible{outline-color:var(--dot)}
+}
 </style></head><body>
-<header><span class="brand"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 17a7 7 0 0 1 14 0M12 10V7M10 7h4"/><path stroke="#0d9488" d="M3 20h18"/></svg>Hotel ERP</span><nav id="nav"></nav><div id="subnav"></div><div class="user" hidden><span id="who"></span><button id="logout">Logout</button></div></header>
+<header><span class="brand"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#8e73d9" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 17a7 7 0 0 1 14 0M12 10V7M10 7h4"/><path stroke="#c8963e" d="M3 20h18"/></svg>Hotel ERP</span><nav id="nav"></nav><div id="subnav"></div><div class="user" hidden><span id="who"></span><button id="logout">Logout</button></div></header>
 <main><div id="msg" role="status"></div>
 <div id="auth" class="card"><h1>Sign in</h1><input id="uname" placeholder="user name" autocomplete="username"><input id="pw" type="password" placeholder="password" autocomplete="current-password"><button id="login" class="go">Sign in</button><details><summary>Use an API key instead</summary><input id="key" type="password" placeholder="API key or session token"><button id="save">Use key</button></details></div>
 <div id="app" hidden><section class="hero"><div><span class="tag" id="tag"></span><h1 id="title"></h1><p id="sub"></p></div><span id="count" hidden></span></section>
@@ -43,7 +69,8 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:9px 8px;
 <script>
 let key=localStorage.getItem('erpkey')||'';document.getElementById('key').value=key;
 const $=id=>document.getElementById(id);
-const NUM=/(_id|_cents|_pct|qty|reorder_level|^id)$/;
+let myRole='';
+const NUM=/(_id|_cents|_pct|qty|reorder_level|percent|weekends_only|active|^id)$/;
 async function api(path,method='GET',body){
   const r=await fetch(path,{method,headers:{'x-api-key':key,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
   const j=await r.json().catch(()=>({}));
@@ -55,9 +82,9 @@ const V={
  Today:{today:true},
  Chart:{chart:true},
  Availability:{forms:[['Free rooms between dates','/availability?from={from}&to={to}',['from','to'],'GET']]},
- Rooms:{get:'/rooms',forms:[['Add room','/rooms',['number','kind','rate_cents']]],row:[['Ready','/rooms/{id}/ready']]},
+ Rooms:{get:'/rooms',forms:[['Add room','/rooms',['number','kind','rate_cents']],['Edit room (admin)','/rooms/{room_id}',['room_id','number','kind','rate_cents']]],row:[['Ready','/rooms/{id}/ready']]},
  Guests:{get:'/guests',forms:[['Add guest','/guests',['name','phone','email']]]},
- Bookings:{get:'/bookings',forms:[['Book room','/bookings',['guest_id','room_id','check_in','check_out']]],
+ Bookings:{get:'/bookings',forms:[['Book room','/bookings',['guest_id','room_id','check_in','check_out']],['Extend stay or move room (leave blank to keep)','/bookings/{booking_id}/change',['booking_id','room_id','check_out']]],
   row:[['Check in','/bookings/{id}/checkin'],['Check out','/bookings/{id}/checkout'],['Cancel','/bookings/{id}/cancel'],['Invoice','/bookings/{id}/invoice','GET'],['Print invoice','/bookings/{id}/invoice','PRINT']]},
  Menu:{get:'/menu',forms:[['Add item','/menu',['name','category','price_cents']],['Set recipe','/menu/{menu_id}/recipe',['menu_id','stock_item_id','qty_per_unit']]]},
  'Quick order':{quick:true},
@@ -65,22 +92,33 @@ const V={
  Orders:{forms:[['New order','/orders',['booking_id','table_no']],['Add item','/orders/{order_id}/items',['order_id','menu_item_id','qty']],
   ['View order','/orders/{order_id}',['order_id'],'GET'],['Print receipt','/orders/{order_id}',['order_id'],'PRINT'],['Pay table order','/orders/{order_id}/pay',['order_id']]]},
  Inventory:{get:'/inventory',forms:[['Add stock','/inventory',['name','unit','qty','reorder_level']]],row:[]},
+ Suppliers:{get:'/suppliers',forms:[['Add supplier','/suppliers',['name','phone']]]},
+ Purchases:{get:'/purchases',forms:[['New purchase order (total cost)','/purchases',['supplier_id','stock_item_id','qty','cost_cents']]],row:[['Receive','/purchases/{id}/receive'],['Cancel','/purchases/{id}/cancel']]},
+ Rates:{get:'/rates',forms:[['New rate rule (percent: 20 raises, -10 lowers; weekends only: 1 yes, 0 no)','/rates',['name','percent','start_date','end_date','weekends_only']]],row:[['Delete','/rates/{id}/delete']]},
+ Refunds:{get:'/refunds',forms:[['Record money returned (booking_id OR order_id)','/refunds',['booking_id','order_id','amount_cents','method','reason','reference']]]},
+ 'Cash-up':{forms:[['End of day','/reports/cashup?date={date}',['date'],'GET']]},
  Restock:{forms:[['Restock','/inventory/{stock_id}/restock',['stock_id','qty']]]},
  Housekeeping:{get:'/housekeeping',forms:[['Assign','/housekeeping/{task_id}/assign',['task_id','staff_id']]],row:[['Done','/housekeeping/{id}/done']]},
  Staff:{get:'/staff',forms:[['Add staff','/staff',['name','role','phone']]]},
  Shifts:{get:'/shifts',forms:[['Add shift','/shifts',['staff_id','day','start','end']]]},
  Reports:{get:'/reports/revenue',forms:[['Sales and occupancy for a period (to is exclusive)','/reports/summary?from={from}&to={to}',['from','to'],'GET']]},
  Expenses:{get:'/expenses',forms:[['Record expense','/expenses',['category','description','amount_cents','expense_date','payment_method']]]},
- Mpesa:{get:'/mpesa/requests',forms:[['Send M-Pesa prompt (booking_id OR order_id; amount in cents, multiple of 100)','/mpesa/stk',['booking_id','order_id','phone','amount_cents']]]},
- Card:{get:'/card/requests',forms:[['Create card checkout link (booking_id OR order_id; amount in cents)','/card/checkout',['booking_id','order_id','amount_cents']]]},
+ Mpesa:{get:'/mpesa/requests',forms:[['Send M-Pesa prompt (booking_id OR order_id; whole shillings only)','/mpesa/stk',['booking_id','order_id','phone','amount_cents']]]},
+ Card:{get:'/card/requests',forms:[['Create card checkout link (booking_id OR order_id)','/card/checkout',['booking_id','order_id','amount_cents']]]},
  Payments:{get:'/payments',forms:[['Record payment (method: cash, card or mpesa)','/payments',['booking_id','order_id','amount_cents','method','reference']]]},
  Payroll:{get:'/payroll',forms:[['Set salary','/payroll/salary',['staff_id','monthly_cents']],['Run payroll','/payroll/run',['month','deduction_pct']]]},
  Export:{export:['bookings','payments','orders','guests','menu_items','stock_items','mpesa_requests','payslips','expenses','audit_log']},
  Audit:{get:'/audit'},
  Backup:{forms:[['Back up the database now (admin)','/admin/backup',[]]]},
- Users:{get:'/users',forms:[['Create user (role: admin, front_desk, waiter, housekeeping)','/users',['name','role','password']],['Set password','/users/{user_id}/password',['user_id','password']]]},
+ Users:{get:'/users',forms:[['Create user (role: admin, front_desk, waiter, housekeeping)','/users',['name','role','password']],['Set password','/users/{user_id}/password',['user_id','password']],['Disable or enable (active: 0 disables, 1 enables)','/users/{user_id}/active',['user_id','active']]],row:[['New API key','/users/{id}/key','KEY']]},
 };
 const KES=c=>'KES '+(c/100).toLocaleString('en-KE',{minimumFractionDigits:2});
+// Forms take shillings; the API still works in cents. Returns null if not a valid amount.
+const toCents=v=>{const t=v.replace(/,/g,'');return /^\d+(\.\d{1,2})?$/.test(t)?Math.round(Number(t)*100):null};
+const money=(k,v)=>k.endsWith('_cents')&&typeof v==='number';
+const nice=k=>k.replace(/_cents$/,'').replace(/_/g,' ');
+// Rename and format money fields for on-screen details.
+const readable=d=>Array.isArray(d)?d.map(readable):d&&typeof d==='object'?Object.fromEntries(Object.entries(d).map(([k,v])=>money(k,v)?[nice(k),KES(v)]:[k,readable(v)])):d;
 const esc=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function printDoc(path){
   const w=window.open('','_blank');if(!w){say('Allow pop-ups to print.',1);return}
@@ -90,6 +128,7 @@ async function printDoc(path){
       const s=d.stay||{};title='Invoice #'+d.booking_id;
       meta='Guest: '+esc(s.guest)+'<br>Room '+esc(s.room)+', '+esc(s.check_in)+' to '+esc(s.check_out);
       rows='<tr><td>Room: '+d.nights+' night(s) at '+KES(d.room_rate_cents)+'</td><td>1</td><td>'+KES(d.room_total_cents)+'</td></tr>'
+        +(d.rate_adjustment_cents?'<tr><td>Weekend or seasonal rate adjustment</td><td></td><td>'+KES(d.rate_adjustment_cents)+'</td></tr>':'')
         +d.restaurant_items.map(i=>'<tr><td>'+esc(i.name)+'</td><td>'+i.qty+'</td><td>'+KES(i.line_cents)+'</td></tr>').join('');
       totals='Total: <b>'+KES(d.grand_total_cents)+'</b><br>Paid: '+KES(d.paid_cents)+'<br>Balance due: <b>'+KES(d.balance_due_cents)+'</b>';
     }else{
@@ -136,10 +175,10 @@ const TABS={front_desk:['Today','Chart','Availability','Rooms','Guests','Booking
 const NAV_GROUPS=[
   ['Overview',['Dashboard']],
   ['Front desk',['Today','Chart','Availability','Guests','Bookings']],
-  ['Rooms',['Rooms','Housekeeping']],
+  ['Rooms',['Rooms','Housekeeping','Rates']],
   ['Restaurant',['Quick order','Kitchen','Orders','Menu']],
-  ['Operations',['Inventory','Restock','Staff','Shifts']],
-  ['Finance',['Payments','Mpesa','Card','Reports','Expenses','Payroll','Export']],
+  ['Operations',['Inventory','Restock','Suppliers','Purchases','Staff','Shifts']],
+  ['Finance',['Payments','Refunds','Cash-up','Mpesa','Card','Reports','Expenses','Payroll','Export']],
   ['Admin',['Users','Audit','Backup']]
 ];
 let allowedTabs=[],activeGroup='';
@@ -153,7 +192,7 @@ function setGroup(name){
   load();
 }
 async function start(){
-  try{const me=await api('/me');allowedTabs=TABS[me.role]||Object.keys(V);
+  try{const me=await api('/me');myRole=me.role;allowedTabs=TABS[me.role]||Object.keys(V);
     $('who').innerHTML=esc(me.name)+'<small>'+esc(me.role.replace('_',' '))+'</small>';
     $('auth').hidden=true;$('app').hidden=false;document.querySelector('.user').hidden=false;
     const first=NAV_GROUPS.find(g=>g[1].some(k=>allowedTabs.includes(k)));
@@ -195,7 +234,7 @@ async function quickSum(){
   $('qn').onclick=()=>{qo=null;$('qsum').textContent='No order yet. Start one above.'};
 }
 let cur='Dashboard';
-const HEAD={Dashboard:['Overview','Dashboard','Rooms, orders and takings at a glance.'],Today:['Front desk','Today','Arrivals, departures and who is in house.'],Chart:['Front desk','Room chart','See which nights are sold.'],Availability:['Front desk','Availability','Find free rooms between two dates.'],Rooms:['Room management','Hotel rooms','See which rooms are free, occupied or waiting to be cleaned.'],Guests:['Front desk','Guests','Guest contact details.'],Bookings:['Front desk','Bookings','Reserve, check in and check out.'],Menu:['Restaurant','Menu','Dishes, prices and recipes.'],'Quick order':['Floor service','Quick order','Start an order, then tap dishes to add them.'],Kitchen:['Kitchen','Open tickets','This screen refreshes every 10 seconds.'],Orders:['Restaurant','Orders','Create, view and settle orders.'],Inventory:['Stores','Inventory','Stock on hand.'],Restock:['Stores','Restock','Add delivered stock.'],Housekeeping:['Rooms','Housekeeping','Assign and finish cleaning tasks.'],Staff:['Team','Staff','Who works here.'],Shifts:['Team','Shifts','Who is on and when.'],Reports:['Accounts','Reports','Sales and occupancy.'],Expenses:['Accounts','Expenses','Track operating costs.'],Mpesa:['Payments','M-Pesa','Send a PIN prompt to a guest’s phone.'],Card:['Payments','Card','Create a checkout link.'],Payments:['Payments','Payments','Money collected.'],Payroll:['Accounts','Payroll','Salaries and payslips.'],Export:['Accounts','Export','Download records as CSV.'],Audit:['Admin','Audit log','Who changed what.'],Backup:['Admin','Backup','Save a copy of the database.'],Users:['Admin','Users','Accounts and roles.']};
+const HEAD={Rates:['Rooms','Weekend and seasonal rates','Applies to new bookings and added nights. Weekends are Friday and Saturday nights; the newest matching rule wins.'],Refunds:['Payments','Refunds','Records money you returned. It does not send money.'],'Cash-up':['Accounts','Daily cash-up','Money in and out for one day. The till figure excludes your opening float.'],Suppliers:['Stores','Suppliers','Who you buy from.'],Purchases:['Stores','Purchase orders','Receiving an order adds the stock and records the expense.'],Dashboard:['Overview','Dashboard','Rooms, orders and takings at a glance.'],Today:['Front desk','Today','Arrivals, departures and who is in house.'],Chart:['Front desk','Room chart','See which nights are sold.'],Availability:['Front desk','Availability','Find free rooms between two dates.'],Rooms:['Room management','Hotel rooms','See which rooms are free, occupied or waiting to be cleaned.'],Guests:['Front desk','Guests','Contact details and stay history.'],Bookings:['Front desk','Bookings','Reserve, check in and check out.'],Menu:['Restaurant','Menu','Dishes, prices and recipes.'],'Quick order':['Floor service','Quick order','Start an order, then tap dishes to add them.'],Kitchen:['Kitchen','Open tickets','This screen refreshes every 10 seconds.'],Orders:['Restaurant','Orders','Create, view and settle orders.'],Inventory:['Stores','Inventory','Stock on hand.'],Restock:['Stores','Restock','Add delivered stock.'],Housekeeping:['Rooms','Housekeeping','Assign and finish cleaning tasks.'],Staff:['Team','Staff','Who works here.'],Shifts:['Team','Shifts','Who is on and when.'],Reports:['Accounts','Reports','Sales and occupancy.'],Expenses:['Accounts','Expenses','Track operating costs.'],Mpesa:['Payments','M-Pesa','Send a PIN prompt to a guest’s phone.'],Card:['Payments','Card','Create a checkout link.'],Payments:['Payments','Payments','Money collected.'],Payroll:['Accounts','Payroll','Salaries and payslips.'],Export:['Accounts','Export','Download records as CSV.'],Audit:['Admin','Audit log','Who changed what.'],Backup:['Admin','Backup','Save a copy of the database.'],Users:['Admin','Users','Accounts and roles.']};
 const count=t=>{$('count').textContent=t||'';$('count').hidden=!t};
 function drawRooms(d){
   count(d.filter(r=>r.status==='available').length+' free');
@@ -257,20 +296,51 @@ function drawBookings(data){
   }
   search.oninput=render;filter.onchange=render;render();
 }
+function drawGuests(data){
+  const o=$('out');o.innerHTML='';
+  if(!data.length){o.textContent='No guests yet. Add one above.';return}
+  const search=document.createElement('input');search.placeholder='Search name, phone or email';search.style.width='100%';
+  const wrap=document.createElement('div');wrap.className='scroll';o.append(search,wrap);
+  function render(){
+    const q=search.value.toLowerCase().trim();
+    const list=data.filter(g=>[g.name,g.phone,g.email].some(v=>String(v??'').toLowerCase().includes(q)));
+    wrap.innerHTML=list.length?'<table><tr><th>Name</th><th>Phone</th><th>Email</th><th></th></tr>'+list.map(g=>'<tr><td>'+esc(g.name)+'</td><td>'+esc(g.phone||'—')+'</td><td>'+esc(g.email||'—')+'</td><td><button data-g="'+Number(g.id)+'">View profile</button></td></tr>').join('')+'</table>':'<p>No guests match this search.</p>';
+    wrap.querySelectorAll('button[data-g]').forEach(b=>b.onclick=()=>guestProfile(b.dataset.g));
+  }
+  search.oninput=render;render();
+}
+async function guestProfile(id){
+  try{
+    const d=await api('/guests/'+id);if(cur!=='Guests')return;
+    const g=d.guest,s=d.summary,o=$('out');$('forms').innerHTML='';say('');
+    const tiles=[['Stays',s.stays],['Nights',s.nights],['Charged',KES(s.charged_cents)],['Paid',KES(s.paid_cents)],['Balance due',KES(s.balance_due_cents)]];
+    o.innerHTML='<button id="gback">&larr; All guests</button><h3>'+esc(g.name)+'</h3>'
+      +'<div class="grid">'+tiles.map(([k,v])=>'<div class="card"><small>'+k+'</small><br><b>'+esc(v)+'</b></div>').join('')+'</div>'
+      +'<form id="gedit" style="margin-top:12px">'+['name','phone','email','notes'].map(n=>'<input name="'+n+'" placeholder="'+n+'" aria-label="'+n+'" value="'+esc(g[n])+'"'+(n==='notes'?' style="flex:1 1 260px"':'')+'>').join('')+'<button class="go">Save</button></form>'
+      +'<h3>Stay history</h3>'+(d.stays.length?'<div class="scroll"><table><tr><th>Room</th><th>Dates</th><th>Nights</th><th>Status</th><th>Total</th><th>Paid</th><th></th></tr>'
+      +d.stays.map(r=>'<tr><td>'+esc(r.room)+'</td><td>'+esc(r.check_in)+' → '+esc(r.check_out)+'</td><td>'+r.nights+'</td><td>'+esc(r.status.replace('_',' '))+'</td><td>'+KES(r.total_cents)+'</td><td>'+KES(r.paid_cents)+'</td><td>'+(r.status==='cancelled'?'':'<button data-b="'+Number(r.booking_id)+'">Print invoice</button>')+'</td></tr>').join('')+'</table></div>':'<p><small>No bookings yet.</small></p>');
+    $('gback').onclick=()=>load();
+    o.querySelectorAll('button[data-b]').forEach(b=>b.onclick=()=>printDoc('/bookings/'+b.dataset.b+'/invoice'));
+    $('gedit').onsubmit=async e=>{e.preventDefault();const body={};['name','phone','email','notes'].forEach(n=>body[n]=e.target.elements[n].value.trim()||null);
+      body.name=body.name||'';
+      try{await api('/guests/'+id,'POST',body);await guestProfile(id);say('Saved.')}catch(x){say(x.message,1)}};
+  }catch(e){say(e.message,1)}
+}
 function show(d){
   const o=$('out');o.innerHTML='';
+  if(cur==='Guests'&&Array.isArray(d)){drawGuests(d);return}
   if(cur==='Bookings'&&Array.isArray(d)){drawBookings(d);return}
   if(Array.isArray(d)&&d.length&&typeof d[0]==='object'){
     const cols=Object.keys(d[0]);const t=document.createElement('table');
-    t.innerHTML='<tr>'+cols.map(c=>'<th>'+esc(c.replace(/_/g,' '))+'</th>').join('')+'<th></th></tr>';
+    t.innerHTML='<tr>'+cols.map(c=>'<th>'+esc(nice(c))+'</th>').join('')+'<th></th></tr>';
     d.forEach(r=>{const tr=document.createElement('tr');
-      tr.innerHTML=cols.map(c=>'<td>'+esc(r[c])+'</td>').join('');
+      tr.innerHTML=cols.map(c=>'<td>'+esc(money(c,r[c])?KES(r[c]):r[c])+'</td>').join('');
       const td=document.createElement('td');
       (V[cur].row||[]).forEach(([l,p,m])=>{const b=document.createElement('button');b.textContent=l;
-        b.onclick=()=>m==='PRINT'?printDoc(p.replace('{id}',r.id)):act(p.replace('{id}',r.id),m||'POST');td.appendChild(b)});
+        b.onclick=()=>m==='KEY'?api(p.replace('{id}',r.id),'POST').then(d=>say('New key, shown once: '+d.api_key)).catch(e=>say(e.message,1)):m==='PRINT'?printDoc(p.replace('{id}',r.id)):act(p.replace('{id}',r.id),m||'POST');td.appendChild(b)});
       tr.appendChild(td);t.appendChild(tr)});
     o.appendChild(t);
-  }else{const p=document.createElement('pre');p.textContent=Array.isArray(d)?'No records yet.':JSON.stringify(d,null,2);o.appendChild(p)}
+  }else{const p=document.createElement('pre');p.textContent=Array.isArray(d)?'No records yet.':JSON.stringify(readable(d),null,2);o.appendChild(p)}
 }
 async function act(path,method,body){
   try{const d=await api(path,method,body);say('Done.');
@@ -285,14 +355,23 @@ async function load(){
   if(v.today){renderToday();return}
   if(v.chart){renderChart();return}
   if(v.export){const o=$('out');o.innerHTML='';say('');v.export.forEach(t=>{const b=document.createElement('button');b.textContent='Download '+t+'.csv';b.onclick=()=>dl(t);o.appendChild(b);o.appendChild(document.createTextNode(' '))});return}
-  (v.forms||[]).forEach(([label,path,fields,method])=>{
+  (v.forms||[]).filter(([,path,f])=>cur!=='Rooms'||myRole==='admin').forEach(([label,path,fields,method])=>{
     const f=document.createElement('form');f.className='card';
-    f.innerHTML='<strong>'+label+'</strong>'+fields.map(x=>'<input name="'+x+'" placeholder="'+x+(/date|check_|day/.test(x)?' (YYYY-MM-DD)':'')+'">').join('')+'<button class="go">Go</button>';
-    f.onsubmit=e=>{e.preventDefault();const body={};let p=path;
+    f.innerHTML='<strong>'+label+'</strong>'+fields.map(x=>'<input name="'+x+'" placeholder="'+(x.endsWith('_cents')?nice(x)+' (KES)':x)+(/date|check_|day/.test(x)?' (YYYY-MM-DD)':'')+'">').join('')+'<button class="go">Go</button>';
+    f.onsubmit=e=>{e.preventDefault();const body={};let p=path,wrong='';
       fields.forEach(n=>{const val=f.elements[n].value.trim();if(path.includes('{'+n+'}'))p=p.replace('{'+n+'}',val);
+        else if(val!==''&&n.endsWith('_cents')){body[n]=toCents(val);if(body[n]===null)wrong=nice(n)}
         else if(val!=='')body[n]=NUM.test(n)?Number(val):val});
+      if(wrong){say('Enter '+wrong+' in shillings, for example 1500 or 1500.50.',1);return}
       if(method==='PRINT')printDoc(p);else act(p,method||'POST',(method||'POST')==='GET'?undefined:body)};
     $('forms').appendChild(f);
+    // Turn id fields into pick lists.
+    const pick=(n,url,text)=>{if(!fields.includes(n))return;api(url).then(list=>{const sel=document.createElement('select');sel.name=n;
+      sel.innerHTML='<option value="">Select '+n.replace(/_id$/,'').replace(/_/g,' ')+'</option>'+list.map(x=>'<option value="'+Number(x.id)+'">'+esc(text(x))+'</option>').join('');
+      f.elements[n].replaceWith(sel)}).catch(e=>say(e.message,1))};
+    if(label!=='Book room'){pick('room_id','/rooms',r=>'Room '+r.number+' · '+r.kind);
+      pick('booking_id','/bookings',b=>b.guest+' · room '+b.room+' · '+b.check_in);
+      if(cur==='Purchases'){pick('supplier_id','/suppliers',x=>x.name);pick('stock_item_id','/inventory',x=>x.name+' ('+x.unit+')')}}
     if(cur==='Bookings'&&label==='Book room'){
       Promise.all([api('/guests'),api('/rooms')]).then(([guests,rooms])=>{
         if(cur!=='Bookings')return;
@@ -307,7 +386,7 @@ async function load(){
       }).catch(e=>say('Could not load guest and room lists: '+e.message,1));
     }
   });
-  if(v.get){try{const tab=cur,d=await api(v.get);if(tab!==cur)return;if(tab==='Rooms')drawRooms(d);else if(tab==='Dashboard')stats(d);else show(d)}catch(e){say(e.message,1)}}else{$('out').textContent='Use a form above.'}
+  if(v.get&&!(myRole==='waiter'&&cur==='Payments')){try{const tab=cur,d=await api(v.get);if(tab!==cur)return;if(tab==='Rooms')drawRooms(d);else if(tab==='Dashboard')stats(d);else show(d)}catch(e){say(e.message,1)}}else{$('out').textContent='Use a form above.'}
 }
 $('nav').onclick=e=>{const g=e.target.dataset.group;if(g)setGroup(g)};
 $('subnav').onclick=e=>{const k=e.target.dataset.k;if(!k)return;cur=k;

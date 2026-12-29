@@ -33,6 +33,8 @@ chart, today, dashboard, payments, mpesa, card. `waiter` orders, payments, mpesa
 | `GET /today` | `?date=` (optional) | arrivals, departures, overdue, in house |
 | `POST /guests` | `{"name","phone?","email?"}` | |
 | `GET /guests` | | |
+| `GET /guests/:id` | | profile, totals and every booking; totals count checked-in and checked-out stays |
+| `POST /guests/:id` | `{"name","phone?","email?","notes?"}` | replaces all four fields |
 | `POST /bookings` | `{"guest_id","room_id","check_in","check_out"}` | 409 if the room is taken |
 | `GET /bookings` | | |
 | `POST /bookings/:id/checkin` | | reserved -> checked in |
@@ -96,3 +98,21 @@ chart, today, dashboard, payments, mpesa, card. `waiter` orders, payments, mpesa
     TOKEN=$(curl -s localhost:3000/login -H 'content-type: application/json' \
       -d '{"name":"admin","password":"..."}' | jq -r .token)
     curl -s localhost:3000/availability?from=2026-12-24\&to=2026-12-27 -H "x-api-key: $TOKEN"
+
+## Rooms, stay changes and purchasing
+| Endpoint | Body | Notes |
+|---|---|---|
+| `POST /rooms/:id` | `{"number","kind","rate_cents"}` | admin only; existing bookings keep their rate |
+| `POST /bookings/:id/change` | `{"room_id?","check_out?"}` | extend, shorten or move; keeps the booked rate |
+| `GET`/`POST /suppliers` | `{"name","phone?"}` | admin only |
+| `GET`/`POST /purchases` | `{"supplier_id","stock_item_id","qty","cost_cents"}` | admin only |
+| `POST /purchases/:id/receive` or `/cancel` | | receiving adds stock and records a `supplies` expense |
+| `GET`/`POST /rates` | `{"name","percent","start_date","end_date","weekends_only?"}` | admin only; prices new bookings and added nights |
+| `POST /rates/:id/delete` | | admin only |
+| `GET`/`POST /refunds` | `{"booking_id" or "order_id","amount_cents","method","reason","reference?"}` | admin only; records money returned |
+| `GET /reports/cashup?date=` | | admin only |
+| `POST /users/:id/active` | `{"active":0 or 1}` | admin only; 0 blocks sign-in and API key |
+| `POST /users/:id/key` | | admin only; replaces the user's API key |
+
+Only admins can add or edit rooms. Waiters can record payments but cannot list them.
+M-Pesa success callbacks are confirmed with Safaricom's STK query before being recorded.

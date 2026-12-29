@@ -82,6 +82,11 @@ checked in after their checkout date), late arrivals (reserved but never
 checked in), who is in house, and how many rooms are waiting to be cleaned.
 It uses your browser's local date, so it is right around midnight.
 
+## Guest profiles
+In the **Guests** tab, search by name, phone or email, then **View profile**: contact details and
+notes (editable), stays, nights, charged, paid, balance due, and every booking with its invoice.
+Front desk and admin can use it. Totals use each room's current rate, as invoices do.
+
 ## Room chart
 The **Chart** tab shows every room against the next 14 days (change the dates
 and press Show, up to 62 days). Amber = reserved, green = checked in,
