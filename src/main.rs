@@ -146,6 +146,12 @@ CREATE TABLE IF NOT EXISTS payslips(
   month TEXT NOT NULL, gross_cents INTEGER NOT NULL,
   deductions_cents INTEGER NOT NULL, net_cents INTEGER NOT NULL,
   UNIQUE(staff_id, month));
+CREATE TABLE IF NOT EXISTS expenses(
+  id INTEGER PRIMARY KEY, category TEXT NOT NULL, description TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+  expense_date TEXT NOT NULL DEFAULT (date('now')),
+  payment_method TEXT NOT NULL DEFAULT 'cash' CHECK(payment_method IN ('cash','mpesa','card','bank_transfer')),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 ";
 
 // ---------- helpers ----------
@@ -714,6 +720,27 @@ async fn list_staff(State(db): State<Db>) -> Res {
     Ok(Json(json!(rows(&c, "SELECT * FROM staff WHERE active=1 ORDER BY name", &[])?)))
 }
 
+// ---------- expenses ----------
+#[derive(Deserialize)]
+struct NewExpense { category: String, description: String, amount_cents: i64, expense_date: Option<String>, payment_method: Option<String> }
+async fn create_expense(State(db): State<Db>, Json(b): Json<NewExpense>) -> Res {
+    let category=b.category.trim(); let description=b.description.trim();
+    if category.is_empty() || description.is_empty() { return Err(bad("category and description are required")); }
+    if b.amount_cents<=0 { return Err(bad("amount_cents must be positive")); }
+    let date=match b.expense_date { Some(d)=>d, None=>{ let tz=tz_mod(); let c=db.lock().unwrap(); c.query_row("SELECT date('now', ?1)",[&tz],|r|r.get::<_,String>(0))? } };
+    let method=b.payment_method.unwrap_or_else(||"cash".into());
+    if !["cash","mpesa","card","bank_transfer"].contains(&method.as_str()) { return Err(bad("payment_method must be cash, mpesa, card or bank_transfer")); }
+    let c=db.lock().unwrap();
+    let valid:Option<String>=c.query_row("SELECT date(?1)",[&date],|r|r.get(0))?;
+    if valid.as_deref()!=Some(date.as_str()) { return Err(bad("expense_date must be YYYY-MM-DD")); }
+    c.execute("INSERT INTO expenses(category,description,amount_cents,expense_date,payment_method) VALUES(?1,?2,?3,?4,?5)",params![category,description,b.amount_cents,date,method])?;
+    Ok(Json(json!({"id":c.last_insert_rowid()})))
+}
+async fn list_expenses(State(db): State<Db>) -> Res {
+    let c=db.lock().unwrap();
+    Ok(Json(json!(rows(&c,"SELECT id,expense_date,category,description,amount_cents,payment_method,created_at FROM expenses ORDER BY expense_date DESC,id DESC",&[])?)))
+}
+
 // ---------- reports ----------
 async fn revenue_report(State(db): State<Db>) -> Res {
     let c = db.lock().unwrap();
@@ -729,6 +756,7 @@ async fn revenue_report(State(db): State<Db>) -> Res {
         [],
         |r| r.get(0),
     )?;
+    let expenses: i64 = c.query_row("SELECT COALESCE(SUM(amount_cents),0) FROM expenses", [], |r| r.get(0))?;
     let low = rows(&c, "SELECT name, qty, unit, reorder_level FROM stock_items WHERE qty <= reorder_level", &[])?;
     let top = rows(
         &c,
@@ -740,6 +768,8 @@ async fn revenue_report(State(db): State<Db>) -> Res {
         "room_revenue_cents": room,
         "restaurant_revenue_cents": food,
         "total_revenue_cents": room + food,
+        "total_expenses_cents": expenses,
+        "net_after_expenses_cents": room + food - expenses,
         "top_menu_items": top,
         "low_stock": low
     })))
@@ -1580,6 +1610,7 @@ async fn summary(State(db): State<Db>, Query(q): Query<Range>) -> Res {
         params![q.from, q.to, tz],
         |r| r.get(0),
     )?;
+    let expenses: i64 = c.query_row("SELECT COALESCE(SUM(amount_cents),0) FROM expenses WHERE expense_date >= ?1 AND expense_date < ?2", params![q.from,q.to], |r| r.get(0))?;
     let by_method = rows(
         &c,
         "SELECT method, COUNT(*) AS payments, SUM(amount_cents) AS total_cents FROM payments
@@ -1596,6 +1627,8 @@ async fn summary(State(db): State<Db>, Query(q): Query<Range>) -> Res {
         "room_revenue_cents": room_cents,
         "restaurant_revenue_cents": food,
         "total_revenue_cents": room_cents + food,
+        "expenses_cents": expenses,
+        "net_after_expenses_cents": room_cents + food - expenses,
         "collected_by_method": by_method
     })))
 }
@@ -1631,6 +1664,7 @@ async fn export_csv(State(db): State<Db>, Path(name): Path<String>) -> Result<Re
         "audit_log" => "SELECT * FROM audit_log ORDER BY id",
         "payslips" => "SELECT p.id, s.name, p.month, p.gross_cents, p.deductions_cents, p.net_cents
                        FROM payslips p JOIN staff s ON s.id=p.staff_id ORDER BY p.id",
+        "expenses" => "SELECT id, expense_date, category, description, amount_cents, payment_method, created_at FROM expenses ORDER BY expense_date, id",
         _ => return Err(AppError(StatusCode::NOT_FOUND, "unknown export".into())),
     };
     let c = db.lock().unwrap();
@@ -1720,6 +1754,7 @@ async fn main() {
         .route("/inventory/:id/restock", post(restock))
         .route("/menu/:id/recipe", post(set_recipe))
         .route("/staff", post(create_staff).get(list_staff))
+        .route("/expenses", post(create_expense).get(list_expenses))
         .route("/reports/revenue", get(revenue_report))
         .route("/housekeeping", get(list_tasks))
         .route("/housekeeping/:id/assign", post(assign_task))
