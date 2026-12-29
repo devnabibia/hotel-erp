@@ -34,8 +34,34 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:9px 8px;
 .pill{position:absolute;top:12px;right:12px;border-radius:99px;padding:3px 10px;font-size:12px;font-weight:700;background:var(--mint);color:var(--mint-fg)}.pill.occupied{background:#f3e3dc;color:#7a3218}.pill.cleaning{background:#fdf0cf;color:#765200}
 #out.bare{background:none;border:0;padding:0}
 @media(max-width:700px){input,button{font-size:16px;padding:10px}form input{flex:1 1 140px}nav{order:3;flex:1 0 100%;flex-wrap:nowrap;overflow-x:auto}nav button{white-space:nowrap}main{padding:10px}}pre{margin:0;white-space:pre-wrap}#msg{color:var(--mint-fg);min-height:1.2em;margin-bottom:6px}.err{color:#b4232c!important}
+
+/* Theme: jacaranda and brass */
+:root{--bg:#f6f5f9;--fg:#231c36;--mute:#6b6580;--line:#e4e1ec;--hero:#2a1f45;--blue:#6b4fbb;--teal:#c8963e;--mint:#e3f1e8;--mint-fg:#24653f;--dot:#e0b25c}
+button,input,select{font:inherit;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)}
+button:hover{border-color:var(--blue)}button.go:hover{background:#43316b}
+.card{border-radius:12px}
+.hero{background:none;color:var(--fg);border-radius:0;padding:4px 0 14px;border-bottom:1px solid var(--line)}
+.hero .tag{display:none}.hero h1{font:700 30px var(--serif);margin:0 0 4px}.hero p{color:var(--mute);opacity:1}
+#count{background:var(--card);border-color:var(--line)}
+th{font-size:13px}tbody tr:hover td{background:#6b4fbb0a}
+#auth{border-top:4px solid var(--teal);padding:24px}
+.room{border-top:4px solid var(--teal)}.room .no{font-size:28px}
+.pill.occupied{background:#ece6fa;color:#4b3394}
+@media(min-width:900px){
+  body{padding-left:220px}
+  header{position:fixed;inset:0 auto 0 0;width:220px;flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:14px;padding:20px 14px;background:var(--hero);color:#fff;border:0;border-right:3px solid var(--teal);overflow-y:auto}
+  nav{flex:0 0 auto;flex-direction:column}
+  nav button,#subnav button{text-align:left;color:#d9d3ea;background:none;border:0}
+  nav button:hover,#subnav button:hover{background:#ffffff14}
+  nav button.on{background:#ffffff1f;color:#fff}
+  #subnav{flex:0 0 auto;flex-direction:column;flex-wrap:nowrap;gap:2px;padding:10px 0 0;border-top:1px solid #ffffff26}
+  #subnav button.on{background:var(--teal);color:#231c36;font-weight:700}
+  .user{margin:auto 0 0;justify-content:space-between}#who{text-align:left}
+  #logout{background:#fff;color:var(--hero)}
+  :focus-visible{outline-color:var(--dot)}
+}
 </style></head><body>
-<header><span class="brand"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 17a7 7 0 0 1 14 0M12 10V7M10 7h4"/><path stroke="#0d9488" d="M3 20h18"/></svg>Hotel ERP</span><nav id="nav"></nav><div id="subnav"></div><div class="user" hidden><span id="who"></span><button id="logout">Logout</button></div></header>
+<header><span class="brand"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#8e73d9" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 17a7 7 0 0 1 14 0M12 10V7M10 7h4"/><path stroke="#c8963e" d="M3 20h18"/></svg>Hotel ERP</span><nav id="nav"></nav><div id="subnav"></div><div class="user" hidden><span id="who"></span><button id="logout">Logout</button></div></header>
 <main><div id="msg" role="status"></div>
 <div id="auth" class="card"><h1>Sign in</h1><input id="uname" placeholder="user name" autocomplete="username"><input id="pw" type="password" placeholder="password" autocomplete="current-password"><button id="login" class="go">Sign in</button><details><summary>Use an API key instead</summary><input id="key" type="password" placeholder="API key or session token"><button id="save">Use key</button></details></div>
 <div id="app" hidden><section class="hero"><div><span class="tag" id="tag"></span><h1 id="title"></h1><p id="sub"></p></div><span id="count" hidden></span></section>
