@@ -33,6 +33,8 @@ chart, today, dashboard, payments, mpesa, card. `waiter` orders, payments, mpesa
 | `GET /today` | `?date=` (optional) | arrivals, departures, overdue, in house |
 | `POST /guests` | `{"name","phone?","email?"}` | |
 | `GET /guests` | | |
+| `GET /guests/:id` | | profile, totals and every booking; totals count checked-in and checked-out stays |
+| `POST /guests/:id` | `{"name","phone?","email?","notes?"}` | replaces all four fields |
 | `POST /bookings` | `{"guest_id","room_id","check_in","check_out"}` | 409 if the room is taken |
 | `GET /bookings` | | |
 | `POST /bookings/:id/checkin` | | reserved -> checked in |

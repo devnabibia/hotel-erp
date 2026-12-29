@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS rooms(
   rate_cents INTEGER NOT NULL CHECK(rate_cents >= 0),
   status TEXT NOT NULL DEFAULT 'available');
 CREATE TABLE IF NOT EXISTS guests(
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, email TEXT);
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, email TEXT, notes TEXT);
 CREATE TABLE IF NOT EXISTS bookings(
   id INTEGER PRIMARY KEY,
   guest_id INTEGER NOT NULL REFERENCES guests(id),
@@ -154,6 +154,16 @@ CREATE TABLE IF NOT EXISTS expenses(
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 ";
 
+/// Add columns that databases created by earlier versions do not have.
+fn migrate(c: &Connection) -> rusqlite::Result<()> {
+    let has_notes: i64 = c.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('guests') WHERE name='notes'", [], |r| r.get(0))?;
+    if has_notes == 0 {
+        c.execute_batch("ALTER TABLE guests ADD COLUMN notes TEXT")?;
+    }
+    Ok(())
+}
+
 // ---------- helpers ----------
 /// Run a query and return every row as a JSON object keyed by column name.
 fn rows(c: &Connection, sql: &str, p: &[&dyn ToSql]) -> rusqlite::Result<Vec<Value>> {
@@ -243,6 +253,66 @@ async fn list_guests(State(db): State<Db>) -> Res {
     let c = db.lock().unwrap();
     Ok(Json(json!(rows(&c, "SELECT * FROM guests ORDER BY name", &[])?)))
 }
+
+/// One guest with every booking and what they were charged and paid (same rules as `invoice`).
+async fn guest_profile(State(db): State<Db>, Path(id): Path<i64>) -> Res {
+    let c = db.lock().unwrap();
+    let guest = rows(&c, "SELECT * FROM guests WHERE id=?1", &[&id])?
+        .into_iter()
+        .next()
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    let mut stays = rows(
+        &c,
+        "SELECT b.id AS booking_id, r.number AS room, b.check_in, b.check_out, b.status,
+                MAX(1, CAST(julianday(b.check_out) - julianday(b.check_in) AS INTEGER)) AS nights,
+                r.rate_cents,
+                (SELECT COALESCE(SUM(oi.qty * oi.unit_price_cents),0) FROM orders o
+                   JOIN order_items oi ON oi.order_id=o.id WHERE o.booking_id=b.id) AS restaurant_cents,
+                (SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE booking_id=b.id) AS paid_cents
+         FROM bookings b JOIN rooms r ON r.id=b.room_id
+         WHERE b.guest_id=?1 ORDER BY b.check_in DESC, b.id DESC",
+        &[&id],
+    )?;
+    // count, nights, charged, paid, balance. Only stays that actually started are charged.
+    let (mut count, mut nights, mut charged, mut paid, mut balance) = (0, 0, 0, 0, 0);
+    for s in &mut stays {
+        let n = |k: &str| s[k].as_i64().unwrap_or(0);
+        let (stay_nights, stay_paid) = (n("nights"), n("paid_cents"));
+        let total = if s["status"] == "cancelled" { 0 } else { stay_nights * n("rate_cents") + n("restaurant_cents") };
+        paid += stay_paid;
+        if s["status"] == "checked_in" || s["status"] == "checked_out" {
+            count += 1;
+            nights += stay_nights;
+            charged += total;
+            balance += total - stay_paid;
+        }
+        s["total_cents"] = json!(total);
+    }
+    Ok(Json(json!({
+        "guest": guest,
+        "summary": { "stays": count, "nights": nights, "charged_cents": charged,
+                     "paid_cents": paid, "balance_due_cents": balance },
+        "stays": stays
+    })))
+}
+
+async fn update_guest(State(db): State<Db>, Path(id): Path<i64>, Json(b): Json<GuestEdit>) -> Res {
+    if b.name.trim().is_empty() {
+        return Err(bad("name is required"));
+    }
+    let c = db.lock().unwrap();
+    let n = c.execute(
+        "UPDATE guests SET name=?1, phone=?2, email=?3, notes=?4 WHERE id=?5",
+        params![b.name.trim(), b.phone, b.email, b.notes, id],
+    )?;
+    if n == 0 {
+        return Err(rusqlite::Error::QueryReturnedNoRows.into());
+    }
+    Ok(Json(json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+struct GuestEdit { name: String, phone: Option<String>, email: Option<String>, notes: Option<String> }
 
 // ---------- bookings ----------
 #[derive(Deserialize)]
@@ -1731,6 +1801,7 @@ async fn main() {
     let conn = Connection::open("erp.db").expect("open db");
     conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
     conn.execute_batch(SCHEMA).expect("schema");
+    migrate(&conn).expect("migrate");
     if std::env::args().nth(1).as_deref() == Some("seed") {
         seed(&conn).expect("seed");
         println!("Demo data added to erp.db (safe to run again).");
@@ -1768,6 +1839,7 @@ async fn main() {
         .route("/rooms", post(create_room).get(list_rooms))
         .route("/rooms/:id/ready", post(room_ready))
         .route("/guests", post(create_guest).get(list_guests))
+        .route("/guests/:id", get(guest_profile).post(update_guest))
         .route("/bookings", post(create_booking).get(list_bookings))
         .route("/bookings/:id/checkin", post(check_in))
         .route("/bookings/:id/checkout", post(check_out))
@@ -2083,5 +2155,50 @@ mod tests {
         assert_eq!(val(run_payroll(State(db.clone()), Json(run())).await)["payslips_created"], 0);
         let slips = val(list_payslips(State(db.clone())).await);
         assert_eq!(slips[0]["net_cents"], 45_000);
+    }
+
+    #[tokio::test]
+    async fn guest_profile_totals_match_invoice_and_edits_save() {
+        let db = test_db();
+        let (room, guest) = setup_room_and_guest(&db).await;
+        let b = val(create_booking(State(db.clone()), Json(booking(guest, room))).await)["id"].as_i64().unwrap();
+
+        // a reservation is listed but not yet counted as a stay
+        let p = val(guest_profile(State(db.clone()), Path(guest)).await);
+        assert_eq!(p["summary"]["stays"], 0);
+        assert_eq!(p["summary"]["balance_due_cents"], 0);
+        assert_eq!(p["stays"][0]["total_cents"], 30_000);
+
+        val(check_in(State(db.clone()), Path(b)).await);
+        val(record_payment(State(db.clone()), Json(NewPayment {
+            booking_id: Some(b), order_id: None, amount_cents: 12_000,
+            method: "cash".into(), reference: None,
+        })).await);
+        let p = val(guest_profile(State(db.clone()), Path(guest)).await);
+        let inv = val(invoice(State(db.clone()), Path(b)).await);
+        assert_eq!(p["summary"]["stays"], 1);
+        assert_eq!(p["summary"]["nights"], 3);
+        assert_eq!(p["summary"]["charged_cents"], inv["grand_total_cents"]);
+        assert_eq!(p["summary"]["balance_due_cents"], inv["balance_due_cents"]);
+
+        let edit = |name: &str| Json(GuestEdit {
+            name: name.into(), phone: Some("0700000000".into()), email: None, notes: Some("Quiet room".into()),
+        });
+        val(update_guest(State(db.clone()), Path(guest), edit("Amina O")).await);
+        let p = val(guest_profile(State(db.clone()), Path(guest)).await);
+        assert_eq!(p["guest"]["name"], "Amina O");
+        assert_eq!(p["guest"]["notes"], "Quiet room");
+        assert!(update_guest(State(db.clone()), Path(guest), edit("  ")).await.is_err());
+        assert!(update_guest(State(db.clone()), Path(999), edit("X")).await.is_err());
+        assert!(guest_profile(State(db.clone()), Path(999)).await.is_err());
+    }
+
+    #[test]
+    fn migrate_adds_guest_notes_once() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE guests(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, email TEXT)").unwrap();
+        migrate(&c).unwrap();
+        migrate(&c).unwrap();
+        c.execute("INSERT INTO guests(name,notes) VALUES('A','n')", []).unwrap();
     }
 }

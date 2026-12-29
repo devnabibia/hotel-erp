@@ -195,7 +195,7 @@ async function quickSum(){
   $('qn').onclick=()=>{qo=null;$('qsum').textContent='No order yet. Start one above.'};
 }
 let cur='Dashboard';
-const HEAD={Dashboard:['Overview','Dashboard','Rooms, orders and takings at a glance.'],Today:['Front desk','Today','Arrivals, departures and who is in house.'],Chart:['Front desk','Room chart','See which nights are sold.'],Availability:['Front desk','Availability','Find free rooms between two dates.'],Rooms:['Room management','Hotel rooms','See which rooms are free, occupied or waiting to be cleaned.'],Guests:['Front desk','Guests','Guest contact details.'],Bookings:['Front desk','Bookings','Reserve, check in and check out.'],Menu:['Restaurant','Menu','Dishes, prices and recipes.'],'Quick order':['Floor service','Quick order','Start an order, then tap dishes to add them.'],Kitchen:['Kitchen','Open tickets','This screen refreshes every 10 seconds.'],Orders:['Restaurant','Orders','Create, view and settle orders.'],Inventory:['Stores','Inventory','Stock on hand.'],Restock:['Stores','Restock','Add delivered stock.'],Housekeeping:['Rooms','Housekeeping','Assign and finish cleaning tasks.'],Staff:['Team','Staff','Who works here.'],Shifts:['Team','Shifts','Who is on and when.'],Reports:['Accounts','Reports','Sales and occupancy.'],Expenses:['Accounts','Expenses','Track operating costs.'],Mpesa:['Payments','M-Pesa','Send a PIN prompt to a guest’s phone.'],Card:['Payments','Card','Create a checkout link.'],Payments:['Payments','Payments','Money collected.'],Payroll:['Accounts','Payroll','Salaries and payslips.'],Export:['Accounts','Export','Download records as CSV.'],Audit:['Admin','Audit log','Who changed what.'],Backup:['Admin','Backup','Save a copy of the database.'],Users:['Admin','Users','Accounts and roles.']};
+const HEAD={Dashboard:['Overview','Dashboard','Rooms, orders and takings at a glance.'],Today:['Front desk','Today','Arrivals, departures and who is in house.'],Chart:['Front desk','Room chart','See which nights are sold.'],Availability:['Front desk','Availability','Find free rooms between two dates.'],Rooms:['Room management','Hotel rooms','See which rooms are free, occupied or waiting to be cleaned.'],Guests:['Front desk','Guests','Contact details and stay history.'],Bookings:['Front desk','Bookings','Reserve, check in and check out.'],Menu:['Restaurant','Menu','Dishes, prices and recipes.'],'Quick order':['Floor service','Quick order','Start an order, then tap dishes to add them.'],Kitchen:['Kitchen','Open tickets','This screen refreshes every 10 seconds.'],Orders:['Restaurant','Orders','Create, view and settle orders.'],Inventory:['Stores','Inventory','Stock on hand.'],Restock:['Stores','Restock','Add delivered stock.'],Housekeeping:['Rooms','Housekeeping','Assign and finish cleaning tasks.'],Staff:['Team','Staff','Who works here.'],Shifts:['Team','Shifts','Who is on and when.'],Reports:['Accounts','Reports','Sales and occupancy.'],Expenses:['Accounts','Expenses','Track operating costs.'],Mpesa:['Payments','M-Pesa','Send a PIN prompt to a guest’s phone.'],Card:['Payments','Card','Create a checkout link.'],Payments:['Payments','Payments','Money collected.'],Payroll:['Accounts','Payroll','Salaries and payslips.'],Export:['Accounts','Export','Download records as CSV.'],Audit:['Admin','Audit log','Who changed what.'],Backup:['Admin','Backup','Save a copy of the database.'],Users:['Admin','Users','Accounts and roles.']};
 const count=t=>{$('count').textContent=t||'';$('count').hidden=!t};
 function drawRooms(d){
   count(d.filter(r=>r.status==='available').length+' free');
@@ -257,8 +257,39 @@ function drawBookings(data){
   }
   search.oninput=render;filter.onchange=render;render();
 }
+function drawGuests(data){
+  const o=$('out');o.innerHTML='';
+  if(!data.length){o.textContent='No guests yet. Add one above.';return}
+  const search=document.createElement('input');search.placeholder='Search name, phone or email';search.style.width='100%';
+  const wrap=document.createElement('div');wrap.className='scroll';o.append(search,wrap);
+  function render(){
+    const q=search.value.toLowerCase().trim();
+    const list=data.filter(g=>[g.name,g.phone,g.email].some(v=>String(v??'').toLowerCase().includes(q)));
+    wrap.innerHTML=list.length?'<table><tr><th>Name</th><th>Phone</th><th>Email</th><th></th></tr>'+list.map(g=>'<tr><td>'+esc(g.name)+'</td><td>'+esc(g.phone||'—')+'</td><td>'+esc(g.email||'—')+'</td><td><button data-g="'+Number(g.id)+'">View profile</button></td></tr>').join('')+'</table>':'<p>No guests match this search.</p>';
+    wrap.querySelectorAll('button[data-g]').forEach(b=>b.onclick=()=>guestProfile(b.dataset.g));
+  }
+  search.oninput=render;render();
+}
+async function guestProfile(id){
+  try{
+    const d=await api('/guests/'+id);if(cur!=='Guests')return;
+    const g=d.guest,s=d.summary,o=$('out');$('forms').innerHTML='';say('');
+    const tiles=[['Stays',s.stays],['Nights',s.nights],['Charged',KES(s.charged_cents)],['Paid',KES(s.paid_cents)],['Balance due',KES(s.balance_due_cents)]];
+    o.innerHTML='<button id="gback">&larr; All guests</button><h3>'+esc(g.name)+'</h3>'
+      +'<div class="grid">'+tiles.map(([k,v])=>'<div class="card"><small>'+k+'</small><br><b>'+esc(v)+'</b></div>').join('')+'</div>'
+      +'<form id="gedit" style="margin-top:12px">'+['name','phone','email','notes'].map(n=>'<input name="'+n+'" placeholder="'+n+'" aria-label="'+n+'" value="'+esc(g[n])+'"'+(n==='notes'?' style="flex:1 1 260px"':'')+'>').join('')+'<button class="go">Save</button></form>'
+      +'<h3>Stay history</h3>'+(d.stays.length?'<div class="scroll"><table><tr><th>Room</th><th>Dates</th><th>Nights</th><th>Status</th><th>Total</th><th>Paid</th><th></th></tr>'
+      +d.stays.map(r=>'<tr><td>'+esc(r.room)+'</td><td>'+esc(r.check_in)+' → '+esc(r.check_out)+'</td><td>'+r.nights+'</td><td>'+esc(r.status.replace('_',' '))+'</td><td>'+KES(r.total_cents)+'</td><td>'+KES(r.paid_cents)+'</td><td>'+(r.status==='cancelled'?'':'<button data-b="'+Number(r.booking_id)+'">Print invoice</button>')+'</td></tr>').join('')+'</table></div>':'<p><small>No bookings yet.</small></p>');
+    $('gback').onclick=()=>load();
+    o.querySelectorAll('button[data-b]').forEach(b=>b.onclick=()=>printDoc('/bookings/'+b.dataset.b+'/invoice'));
+    $('gedit').onsubmit=async e=>{e.preventDefault();const body={};['name','phone','email','notes'].forEach(n=>body[n]=e.target.elements[n].value.trim()||null);
+      body.name=body.name||'';
+      try{await api('/guests/'+id,'POST',body);await guestProfile(id);say('Saved.')}catch(x){say(x.message,1)}};
+  }catch(e){say(e.message,1)}
+}
 function show(d){
   const o=$('out');o.innerHTML='';
+  if(cur==='Guests'&&Array.isArray(d)){drawGuests(d);return}
   if(cur==='Bookings'&&Array.isArray(d)){drawBookings(d);return}
   if(Array.isArray(d)&&d.length&&typeof d[0]==='object'){
     const cols=Object.keys(d[0]);const t=document.createElement('table');
