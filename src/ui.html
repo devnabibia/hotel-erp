@@ -90,7 +90,7 @@ const V={
  'Quick order':{quick:true},
  Kitchen:{kitchen:true},
  Orders:{forms:[['New order','/orders',['booking_id','table_no']],['Add item','/orders/{order_id}/items',['order_id','menu_item_id','qty']],
-  ['View order','/orders/{order_id}',['order_id'],'GET'],['Print receipt','/orders/{order_id}',['order_id'],'PRINT'],['Pay table order','/orders/{order_id}/pay',['order_id']]]},
+  ['View order','/orders/{order_id}',['order_id'],'GET'],['Print receipt','/orders/{order_id}',['order_id'],'PRINT'],['Close paid table order','/orders/{order_id}/pay',['order_id']]]},
  Inventory:{get:'/inventory',forms:[['Add stock','/inventory',['name','unit','qty','reorder_level']]],row:[]},
  Suppliers:{get:'/suppliers',forms:[['Add supplier','/suppliers',['name','phone']]]},
  Purchases:{get:'/purchases',forms:[['New purchase order (total cost)','/purchases',['supplier_id','stock_item_id','qty','cost_cents']]],row:[['Receive','/purchases/{id}/receive'],['Cancel','/purchases/{id}/cancel']]},
@@ -102,8 +102,8 @@ const V={
  Shifts:{get:'/shifts',forms:[['Add shift','/shifts',['staff_id','day','start','end']]]},
  Reports:{get:'/reports/revenue',forms:[['Sales and occupancy for a period (to is exclusive)','/reports/summary?from={from}&to={to}',['from','to'],'GET']]},
  Expenses:{get:'/expenses',forms:[['Record expense','/expenses',['category','description','amount_cents','expense_date','payment_method']]]},
- Mpesa:{get:'/mpesa/requests',forms:[['Send M-Pesa prompt (booking_id OR order_id; whole shillings only)','/mpesa/stk',['booking_id','order_id','phone','amount_cents']]]},
- Card:{get:'/card/requests',forms:[['Create card checkout link (booking_id OR order_id)','/card/checkout',['booking_id','order_id','amount_cents']]]},
+ Mpesa:{get:'/mpesa/requests',row:[['Recheck payment','/mpesa/requests/{id}/check','CHECK']],forms:[['Send M-Pesa prompt (booking_id OR order_id; whole shillings only)','/mpesa/stk',['booking_id','order_id','phone','amount_cents']]]},
+ Card:{get:'/card/requests',row:[['Recheck payment','/card/requests/{id}/check','CHECK']],forms:[['Create card checkout link (booking_id OR order_id)','/card/checkout',['booking_id','order_id','amount_cents']]]},
  Payments:{get:'/payments',forms:[['Record payment (method: cash, card or mpesa)','/payments',['booking_id','order_id','amount_cents','method','reference']]]},
  Payroll:{get:'/payroll',forms:[['Set salary','/payroll/salary',['staff_id','monthly_cents']],['Run payroll','/payroll/run',['month','deduction_pct']]]},
  Export:{export:['bookings','payments','orders','guests','menu_items','stock_items','mpesa_requests','payslips','expenses','audit_log']},
@@ -334,7 +334,7 @@ function show(d){
       tr.innerHTML=cols.map(c=>'<td>'+esc(money(c,r[c])?KES(r[c]):r[c])+'</td>').join('');
       const td=document.createElement('td');
       (V[cur].row||[]).forEach(([l,p,m])=>{const b=document.createElement('button');b.textContent=l;
-        b.onclick=()=>m==='KEY'?api(p.replace('{id}',r.id),'POST').then(d=>say('New key, shown once: '+d.api_key)).catch(e=>say(e.message,1)):m==='PRINT'?printDoc(p.replace('{id}',r.id)):act(p.replace('{id}',r.id),m||'POST');td.appendChild(b)});
+        b.onclick=()=>m==='CHECK'?api(p.replace('{id}',r.id),'POST').then(d=>{say(d.message,!d.recorded);if(d.recorded)b.closest('tr').querySelectorAll('td').forEach(x=>{if(x.textContent==='pending'||x.textContent==='failed')x.textContent='paid'})}).catch(e=>say(e.message,1)):m==='KEY'?api(p.replace('{id}',r.id),'POST').then(d=>say('New key, shown once: '+d.api_key)).catch(e=>say(e.message,1)):m==='PRINT'?printDoc(p.replace('{id}',r.id)):act(p.replace('{id}',r.id),m||'POST');td.appendChild(b)});
       tr.appendChild(td);t.appendChild(tr)});
     o.appendChild(t);
   }else{const p=document.createElement('pre');p.textContent=Array.isArray(d)?'No records yet.':JSON.stringify(readable(d),null,2);o.appendChild(p)}

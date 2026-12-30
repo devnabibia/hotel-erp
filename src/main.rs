@@ -583,10 +583,12 @@ async fn cashup(State(db): State<Db>, Query(q): Query<Day>) -> Res {
 struct NewBooking { guest_id: i64, room_id: i64, check_in: String, check_out: String }
 
 async fn create_booking(State(db): State<Db>, Json(b): Json<NewBooking>) -> Res {
-    if b.check_in >= b.check_out {
+    let c = db.lock().unwrap();
+    let valid: bool = c.query_row("SELECT COALESCE(date(?1)=?1 AND date(?2)=?2 AND ?1<?2, 0)",
+        params![b.check_in, b.check_out], |r| r.get(0))?;
+    if !valid {
         return Err(bad("check_out must be after check_in (YYYY-MM-DD)"));
     }
-    let c = db.lock().unwrap();
     let clash: i64 = c.query_row(
         "SELECT COUNT(*) FROM bookings
          WHERE room_id=?1 AND status IN ('reserved','checked_in')
@@ -623,6 +625,11 @@ async fn check_in(State(db): State<Db>, Path(id): Path<i64>) -> Res {
     if status_of(&c, "bookings", id)? != "reserved" {
         return Err(bad("booking is not in 'reserved' status"));
     }
+    let room: String = c.query_row(
+        "SELECT r.status FROM rooms r JOIN bookings b ON b.room_id=r.id WHERE b.id=?1", [id], |r| r.get(0))?;
+    if room != "available" {
+        return Err(bad("the room is not free and clean"));
+    }
     c.execute("UPDATE bookings SET status='checked_in' WHERE id=?1", [id])?;
     c.execute(
         "UPDATE rooms SET status='occupied' WHERE id=(SELECT room_id FROM bookings WHERE id=?1)",
@@ -631,11 +638,26 @@ async fn check_in(State(db): State<Db>, Path(id): Path<i64>) -> Res {
     Ok(Json(json!({ "ok": true })))
 }
 
+/// A checked-in guest still here after the booked check-out date pays for each
+/// extra night at the agreed rate, plus any rate rules. Returns the extra nights.
+/// Leaving later on the check-out day itself is not charged.
+fn bill_overstay(c: &Connection, id: i64) -> rusqlite::Result<i64> {
+    let (status, out, today, extra): (String, String, String, i64) = c.query_row(
+        "SELECT status, check_out, date('now', ?2), CAST(julianday(date('now', ?2)) - julianday(check_out) AS INTEGER)
+         FROM bookings WHERE id=?1", params![id, tz_mod()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    if status != "checked_in" || extra <= 0 { return Ok(0); }
+    price_nights(c, id, &out, &today)?;
+    c.execute("UPDATE bookings SET check_out=?1 WHERE id=?2", params![today, id])?;
+    Ok(extra)
+}
+
 async fn check_out(State(db): State<Db>, Path(id): Path<i64>) -> Res {
     let c = db.lock().unwrap();
     if status_of(&c, "bookings", id)? != "checked_in" {
         return Err(bad("booking is not 'checked_in'"));
     }
+    let tx = c.unchecked_transaction()?;
+    let overstay = bill_overstay(&tx, id)?;
     let open: i64 = c.query_row(
         "SELECT COUNT(*) FROM orders WHERE booking_id=?1 AND status='open'",
         [id],
@@ -654,7 +676,8 @@ async fn check_out(State(db): State<Db>, Path(id): Path<i64>) -> Res {
         "INSERT INTO housekeeping_tasks(room_id) SELECT room_id FROM bookings WHERE id=?1",
         [id],
     )?;
-    Ok(Json(json!({ "ok": true })))
+    tx.commit()?;
+    Ok(Json(json!({ "ok": true, "overstay_nights": overstay })))
 }
 
 async fn cancel_booking(State(db): State<Db>, Path(id): Path<i64>) -> Res {
@@ -667,6 +690,9 @@ async fn cancel_booking(State(db): State<Db>, Path(id): Path<i64>) -> Res {
 /// Room nights + every restaurant order charged to the stay.
 async fn invoice(State(db): State<Db>, Path(id): Path<i64>) -> Res {
     let c = db.lock().unwrap();
+    // Preview any overstay; never committed, so the guest stays listed as overdue.
+    let preview = c.unchecked_transaction()?;
+    let overstay = bill_overstay(&preview, id)?;
     let (nights, rate, adjust): (i64, i64, i64) = c.query_row(
         "SELECT MAX(1, CAST(julianday(b.check_out) - julianday(b.check_in) AS INTEGER)), b.rate_cents, (SELECT COALESCE(SUM(a.delta_cents),0) FROM night_adjustments a WHERE a.booking_id=b.id AND a.night>=b.check_in AND a.night<b.check_out)
          FROM bookings b JOIN rooms r ON r.id=b.room_id WHERE b.id=?1",
@@ -703,6 +729,7 @@ async fn invoice(State(db): State<Db>, Path(id): Path<i64>) -> Res {
         "vat_included_cents": vat,
         "booking_id": id,
         "nights": nights,
+        "overstay_nights": overstay,
         "room_rate_cents": rate,
         "rate_adjustment_cents": adjust,
         "room_total_cents": room_total,
@@ -819,6 +846,13 @@ async fn pay_order(State(db): State<Db>, Path(id): Path<i64>) -> Res {
     let booking: Option<i64> = c.query_row("SELECT booking_id FROM orders WHERE id=?1", [id], |r| r.get(0))?;
     if booking.is_some() {
         return Err(bad("room-charged orders are settled on the booking invoice"));
+    }
+    // Never close an order as paid unless the money is in the ledger.
+    let due: i64 = c.query_row(
+        "SELECT (SELECT COALESCE(SUM(qty*unit_price_cents),0) FROM order_items WHERE order_id=?1)
+              - (SELECT COALESCE(SUM(amount_cents),0) FROM ledger WHERE order_id=?1)", [id], |r| r.get(0))?;
+    if due > 0 {
+        return Err(bad("record the payment first; the order closes once it is paid in full"));
     }
     let n = c.execute("UPDATE orders SET status='paid' WHERE id=?1 AND status='open'", [id])?;
     if n == 0 { return Err(bad("order is not open")); }
@@ -1235,6 +1269,14 @@ async fn record_payment(State(db): State<Db>, Json(b): Json<NewPayment>) -> Res 
         return Err(bad("card and mpesa payments need a reference (receipt or transaction code)"));
     }
     let c = db.lock().unwrap();
+    let tx = c.unchecked_transaction()?;
+    let id = insert_payment(&tx, &b)?;
+    tx.commit()?;
+    Ok(Json(json!({ "id": id })))
+}
+
+/// Writes a payment and closes a fully paid table order. Call inside a transaction.
+fn insert_payment(c: &Connection, b: &NewPayment) -> rusqlite::Result<i64> {
     c.execute(
         "INSERT INTO payments(booking_id,order_id,amount_cents,method,reference) VALUES(?1,?2,?3,?4,?5)",
         params![b.booking_id, b.order_id, b.amount_cents, b.method, b.reference],
@@ -1258,7 +1300,7 @@ async fn record_payment(State(db): State<Db>, Json(b): Json<NewPayment>) -> Res 
             )?;
         }
     }
-    Ok(Json(json!({ "id": id })))
+    Ok(id)
 }
 
 async fn list_payments(State(db): State<Db>) -> Res {
@@ -1477,36 +1519,53 @@ async fn mpesa_callback(State(db): State<Db>, Path(secret): Path<String>, Json(v
         }
     }
 
-    let pending: Option<(i64, Option<i64>, Option<i64>, i64)> = {
-        let c = db.lock().unwrap();
-        let row = c
-            .query_row(
-                "SELECT id, booking_id, order_id, amount_cents FROM mpesa_requests
-                 WHERE checkout_request_id=?1 AND status='pending'",
-                [checkout],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .ok();
-        if let Some((id, ..)) = row {
-            let paid = code == 0 && !receipt.is_empty();
-            c.execute(
-                "UPDATE mpesa_requests SET status=?1, receipt=?2, result_desc=?3 WHERE id=?4",
-                params![if paid { "paid" } else { "failed" }, receipt, desc, id],
-            )?;
-            if paid { row } else { None }
-        } else {
-            None
-        }
-    };
-    if let Some((_, booking_id, order_id, amount_cents)) = pending {
-        // Same ledger path as every other payment, so invoices and orders update.
-        let _ = record_payment(
-            State(db.clone()),
-            Json(NewPayment { booking_id, order_id, amount_cents, method: "mpesa".into(), reference: Some(receipt) }),
+    // The status change and the payment commit together. If either fails, the
+    // request stays pending and the error is returned instead of an ack.
+    let c = db.lock().unwrap();
+    let tx = c.unchecked_transaction()?;
+    let row: Option<(i64, Option<i64>, Option<i64>, i64)> = tx
+        .query_row(
+            "SELECT id, booking_id, order_id, amount_cents FROM mpesa_requests
+             WHERE checkout_request_id=?1 AND status='pending'",
+            [checkout],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
-        .await;
+        .ok();
+    if let Some((id, booking_id, order_id, amount_cents)) = row {
+        let paid = code == 0 && !receipt.is_empty();
+        tx.execute(
+            "UPDATE mpesa_requests SET status=?1, receipt=?2, result_desc=?3 WHERE id=?4",
+            params![if paid { "paid" } else { "failed" }, receipt, desc, id],
+        )?;
+        if paid {
+            insert_payment(&tx, &NewPayment { booking_id, order_id, amount_cents, method: "mpesa".into(), reference: Some(receipt) })?;
+        }
     }
+    tx.commit()?;
     Ok(ack)
+}
+
+/// Ask Safaricom about a pending request. Records it only on confirmed success;
+/// anything else leaves it pending, so a later callback can still arrive.
+async fn mpesa_check(State(db): State<Db>, Path(id): Path<i64>) -> Res {
+    let (checkout, ts): (String, String) = db.lock().unwrap().query_row(
+        "SELECT checkout_request_id, strftime('%Y%m%d%H%M%S','now') FROM mpesa_requests WHERE id=?1",
+        [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if !mpesa_confirmed(&mpesa_cfg()?, &checkout, &ts).await? {
+        return Ok(Json(json!({ "recorded": false, "message": "Safaricom has not confirmed this payment. Nothing was recorded." })));
+    }
+    let c = db.lock().unwrap();
+    let tx = c.unchecked_transaction()?;
+    if tx.execute("UPDATE mpesa_requests SET status='paid' WHERE id=?1 AND status<>'paid'", [id])? == 0 {
+        return Ok(Json(json!({ "recorded": false, "message": "Already recorded." })));
+    }
+    let (booking_id, order_id, amount_cents) = tx.query_row(
+        "SELECT booking_id, order_id, amount_cents FROM mpesa_requests WHERE id=?1", [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    // The status query returns no receipt number, so the request ID is the reference.
+    insert_payment(&tx, &NewPayment { booking_id, order_id, amount_cents, method: "mpesa".into(), reference: Some(checkout) })?;
+    tx.commit()?;
+    Ok(Json(json!({ "recorded": true, "message": "Payment confirmed and recorded." })))
 }
 
 async fn list_mpesa(State(db): State<Db>) -> Res {
@@ -1522,8 +1581,10 @@ struct Range { from: String, to: String }
 
 /// Rooms with no reserved or checked-in booking overlapping from..to.
 async fn availability(State(db): State<Db>, Query(q): Query<Range>) -> Res {
-    if q.from >= q.to { return Err(bad("'to' must be after 'from' (YYYY-MM-DD)")); }
     let c = db.lock().unwrap();
+    let valid: bool = c.query_row("SELECT COALESCE(date(?1)=?1 AND date(?2)=?2 AND ?1<?2, 0)",
+        params![q.from, q.to], |r| r.get(0))?;
+    if !valid { return Err(bad("'to' must be after 'from' (YYYY-MM-DD)")); }
     let sql = "SELECT id, number, kind, rate_cents FROM rooms
                WHERE id NOT IN (SELECT room_id FROM bookings
                                 WHERE status IN ('reserved','checked_in')
@@ -1801,22 +1862,37 @@ async fn card_callback(State(db): State<Db>, Path(secret): Path<String>, headers
         return Ok(ack());
     }
     if status != "paid" || !card_confirmed(&cfg, &reference, amount_cents).await? { return Ok(ack()); }
-    let claimed = {
-        let c = db.lock().unwrap();
-        c.execute(
-            "UPDATE card_requests SET status='paid', transaction_id=?1 WHERE id=?2 AND status='pending'",
-            params![txn, id],
-        )?
-    };
+    let c = db.lock().unwrap();
+    let tx = c.unchecked_transaction()?;
+    let claimed = tx.execute(
+        "UPDATE card_requests SET status='paid', transaction_id=?1 WHERE id=?2 AND status='pending'",
+        params![txn, id],
+    )?;
     if claimed == 1 {
         let reference_used = if txn.is_empty() { reference } else { txn };
-        let _ = record_payment(
-            State(db.clone()),
-            Json(NewPayment { booking_id, order_id, amount_cents, method: "card".into(), reference: Some(reference_used) }),
-        )
-        .await;
+        insert_payment(&tx, &NewPayment { booking_id, order_id, amount_cents, method: "card".into(), reference: Some(reference_used) })?;
     }
+    tx.commit()?;
     Ok(ack())
+}
+
+/// Same check for a card checkout.
+async fn card_check(State(db): State<Db>, Path(id): Path<i64>) -> Res {
+    let (reference, amount): (String, i64) = db.lock().unwrap().query_row(
+        "SELECT provider_ref, amount_cents FROM card_requests WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if !card_confirmed(&card_cfg()?, &reference, amount).await? {
+        return Ok(Json(json!({ "recorded": false, "message": "The card provider has not confirmed this payment. Nothing was recorded." })));
+    }
+    let c = db.lock().unwrap();
+    let tx = c.unchecked_transaction()?;
+    if tx.execute("UPDATE card_requests SET status='paid' WHERE id=?1 AND status<>'paid'", [id])? == 0 {
+        return Ok(Json(json!({ "recorded": false, "message": "Already recorded." })));
+    }
+    let (booking_id, order_id) = tx.query_row(
+        "SELECT booking_id, order_id FROM card_requests WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    insert_payment(&tx, &NewPayment { booking_id, order_id, amount_cents: amount, method: "card".into(), reference: Some(reference) })?;
+    tx.commit()?;
+    Ok(Json(json!({ "recorded": true, "message": "Payment confirmed and recorded." })))
 }
 
 async fn list_card(State(db): State<Db>) -> Res {
@@ -2184,6 +2260,8 @@ async fn main() {
         .route("/shifts", post(create_shift).get(list_shifts))
         .route("/mpesa/stk", post(mpesa_stk))
         .route("/mpesa/requests", get(list_mpesa))
+        .route("/mpesa/requests/:id/check", post(mpesa_check))
+        .route("/card/requests/:id/check", post(card_check))
         .route("/mpesa/callback/:secret", post(mpesa_callback))
         .route("/availability", get(availability))
         .route("/audit", get(list_audit))
@@ -2250,7 +2328,7 @@ mod tests {
     }
 
     fn booking(guest: i64, room: i64) -> NewBooking {
-        NewBooking { guest_id: guest, room_id: room, check_in: "2026-12-24".into(), check_out: "2026-12-27".into() }
+        NewBooking { guest_id: guest, room_id: room, check_in: "2037-12-24".into(), check_out: "2037-12-27".into() }
     }
 
     #[tokio::test]
@@ -2294,6 +2372,38 @@ mod tests {
         let status: String = db.lock().unwrap()
             .query_row("SELECT status FROM rooms WHERE id=?1", [room], |r| r.get(0)).unwrap();
         assert_eq!(status, "available");
+    }
+
+    #[tokio::test]
+    async fn bad_dates_and_occupied_rooms_are_rejected() {
+        let db = test_db();
+        let (guest, room) = setup_room_and_guest(&db).await;
+        let book = |a: &str, b: &str| create_booking(State(db.clone()),
+            Json(NewBooking { guest_id: guest, room_id: room, check_in: a.into(), check_out: b.into() }));
+        assert!(book("2038-1-5", "2038-1-9").await.is_err());
+        assert!(book("abc", "abd").await.is_err());
+        assert!(book("2038-02-30", "2038-03-05").await.is_err());
+        let first = val(book("2038-01-05", "2038-01-06").await)["id"].as_i64().unwrap();
+        let second = val(book("2038-01-06", "2038-01-07").await)["id"].as_i64().unwrap();
+        val(check_in(State(db.clone()), Path(first)).await);
+        assert!(check_in(State(db.clone()), Path(second)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn overstay_is_billed_on_preview_and_at_check_out() {
+        let db = test_db();
+        let (guest, room) = setup_room_and_guest(&db).await;
+        let day = |m: &str| -> String { db.lock().unwrap().query_row("SELECT date('now', ?1, ?2)", params![tz_mod(), m], |r| r.get(0)).unwrap() };
+        let (from, to) = (day("-3 days"), day("-2 days"));
+        let id = val(create_booking(State(db.clone()), Json(NewBooking { guest_id: guest, room_id: room, check_in: from, check_out: to.clone() })).await)["id"].as_i64().unwrap();
+        val(check_in(State(db.clone()), Path(id)).await);
+        let v = val(invoice(State(db.clone()), Path(id)).await);
+        assert_eq!((v["nights"].as_i64(), v["overstay_nights"].as_i64()), (Some(3), Some(2)));
+        let stored: String = db.lock().unwrap().query_row("SELECT check_out FROM bookings WHERE id=?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(stored, to); // the preview saved nothing
+        assert_eq!(val(check_out(State(db.clone()), Path(id)).await)["overstay_nights"], 2);
+        let after = val(invoice(State(db.clone()), Path(id)).await);
+        assert_eq!(after["room_total_cents"], v["room_total_cents"]);
     }
 
     #[tokio::test]
@@ -2353,11 +2463,11 @@ mod tests {
         let db = test_db();
         let (room, guest) = setup_room_and_guest(&db).await;
         let b = val(create_booking(State(db.clone()), Json(NewBooking {
-            guest_id: guest, room_id: room, check_in: "2026-12-30".into(), check_out: "2027-01-02".into(),
+            guest_id: guest, room_id: room, check_in: "2037-12-30".into(), check_out: "2038-01-02".into(),
         })).await)["id"].as_i64().unwrap();
         val(check_in(State(db.clone()), Path(b)).await);
         // Dec 1 - Jan 1 contains the nights of Dec 30 and Dec 31 only (2 of 3 nights)
-        let r = val(summary(State(db.clone()), Query(Range { from: "2026-12-01".into(), to: "2027-01-01".into() })).await);
+        let r = val(summary(State(db.clone()), Query(Range { from: "2037-12-01".into(), to: "2038-01-01".into() })).await);
         assert_eq!(r["room_nights_sold"], 2);
         assert_eq!(r["room_revenue_cents"], 20_000);
         assert_eq!(r["occupancy_pct"], 6.5); // 2 nights / (1 room x 31 days)
@@ -2369,18 +2479,18 @@ mod tests {
         let (room, guest) = setup_room_and_guest(&db).await;
         let b = val(create_booking(State(db.clone()), Json(booking(guest, room))).await)["id"].as_i64().unwrap();
         let on = |d: &str| TodayQ { date: Some(d.into()) };
-        let r = val(today(State(db.clone()), Query(on("2026-12-24"))).await);
+        let r = val(today(State(db.clone()), Query(on("2037-12-24"))).await);
         assert_eq!(r["arrivals"].as_array().unwrap().len(), 1);
-        let r = val(today(State(db.clone()), Query(on("2026-12-25"))).await);
+        let r = val(today(State(db.clone()), Query(on("2037-12-25"))).await);
         assert_eq!(r["late_arrivals"].as_array().unwrap().len(), 1); // never checked in
         val(check_in(State(db.clone()), Path(b)).await);
-        let r = val(today(State(db.clone()), Query(on("2026-12-25"))).await);
+        let r = val(today(State(db.clone()), Query(on("2037-12-25"))).await);
         assert_eq!(r["in_house"].as_array().unwrap().len(), 1);
         // the booking checks out on the 27th: departing that day, overdue the day after
-        let r = val(today(State(db.clone()), Query(on("2026-12-27"))).await);
+        let r = val(today(State(db.clone()), Query(on("2037-12-27"))).await);
         assert_eq!(r["departures"].as_array().unwrap().len(), 1);
         assert_eq!(r["overdue_departures"].as_array().unwrap().len(), 0);
-        let r = val(today(State(db.clone()), Query(on("2026-12-28"))).await);
+        let r = val(today(State(db.clone()), Query(on("2037-12-28"))).await);
         assert_eq!(r["departures"].as_array().unwrap().len(), 0);
         assert_eq!(r["overdue_departures"].as_array().unwrap().len(), 1);
         assert!(today(State(db.clone()), Query(on("not-a-date"))).await.is_err());
@@ -2474,7 +2584,7 @@ mod tests {
             Json(NewStaff { name: "Joy".into(), role: "chef".into(), phone: None }),
         ).await)["id"].as_i64().unwrap();
         val(set_salary(State(db.clone()), Json(Salary { staff_id: staff, monthly_cents: 50_000 })).await);
-        let run = || RunPayroll { month: "2026-12".into(), deduction_pct: Some(10.0) };
+        let run = || RunPayroll { month: "2037-12".into(), deduction_pct: Some(10.0) };
         assert_eq!(val(run_payroll(State(db.clone()), Json(run())).await)["payslips_created"], 1);
         assert_eq!(val(run_payroll(State(db.clone()), Json(run())).await)["payslips_created"], 0);
         let slips = val(list_payslips(State(db.clone())).await);
@@ -2538,10 +2648,10 @@ mod tests {
 
         let other = val(create_room(State(db.clone()), Json(NewRoom { number: "102".into(), kind: "double".into(), rate_cents: 90_000 })).await)["id"].as_i64().unwrap();
         val(check_in(State(db.clone()), Path(b)).await);
-        val(change_stay(State(db.clone()), Path(b), Json(StayChange { room_id: Some(other), check_out: Some("2026-12-28".into()) })).await);
+        val(change_stay(State(db.clone()), Path(b), Json(StayChange { room_id: Some(other), check_out: Some("2037-12-28".into()) })).await);
         assert_eq!(val(invoice(State(db.clone()), Path(b)).await)["grand_total_cents"], 40_000);
         assert_eq!(status_of(&db.lock().unwrap(), "rooms", room).unwrap(), "cleaning");
-        assert!(change_stay(State(db.clone()), Path(b), Json(StayChange { room_id: None, check_out: Some("2026-12-24".into()) })).await.is_err());
+        assert!(change_stay(State(db.clone()), Path(b), Json(StayChange { room_id: None, check_out: Some("2037-12-24".into()) })).await.is_err());
 
         db.lock().unwrap().execute("INSERT INTO stock_items(name,unit) VALUES('Rice','kg')", []).unwrap();
         let sup = val(create_supplier(State(db.clone()), Json(NewSupplier { name: "Lake Traders".into(), phone: None })).await)["id"].as_i64().unwrap();
@@ -2557,13 +2667,13 @@ mod tests {
     async fn seasonal_rates_refunds_and_cashup() {
         let db = test_db();
         let (room, guest) = setup_room_and_guest(&db).await;
-        let rule = |p| Json(NewRate { name: "Weekend".into(), percent: p, start_date: "2026-01-01".into(), end_date: "2027-12-31".into(), weekends_only: Some(1) });
+        let rule = |p| Json(NewRate { name: "Weekend".into(), percent: p, start_date: "2037-01-01".into(), end_date: "2038-12-31".into(), weekends_only: Some(1) });
         val(create_rate(State(db.clone()), rule(50)).await);
         // 24-27 Dec 2026 is Thursday, Friday, Saturday nights: two are weekend nights
         let b = val(create_booking(State(db.clone()), Json(booking(guest, room))).await)["id"].as_i64().unwrap();
         val(create_rate(State(db.clone()), rule(100)).await); // later rules do not reprice it
         assert_eq!(val(invoice(State(db.clone()), Path(b)).await)["grand_total_cents"], 40_000);
-        val(change_stay(State(db.clone()), Path(b), Json(StayChange { room_id: None, check_out: Some("2026-12-26".into()) })).await);
+        val(change_stay(State(db.clone()), Path(b), Json(StayChange { room_id: None, check_out: Some("2037-12-26".into()) })).await);
         assert_eq!(val(invoice(State(db.clone()), Path(b)).await)["grand_total_cents"], 25_000);
 
         val(record_payment(State(db.clone()), Json(NewPayment { booking_id: Some(b), order_id: None, amount_cents: 9_000, method: "cash".into(), reference: None })).await);
@@ -2611,8 +2721,26 @@ mod tests {
             db.lock().unwrap().execute("INSERT INTO mpesa_requests(checkout_request_id,booking_id,phone,amount_cents) VALUES(?1,?2,'254700000000',100)", params![id, b]).unwrap();
             let cb = json!({ "Body": { "stkCallback": { "CheckoutRequestID": id, "ResultCode": 0,
                 "CallbackMetadata": { "Item": [{ "Name": "MpesaReceiptNumber", "Value": "ABC" }] } } } });
+            if id == "real" {
+                // A failed ledger write must not mark the request paid; a retry then succeeds.
+                db.lock().unwrap().execute_batch("CREATE TRIGGER boom BEFORE INSERT ON payments BEGIN SELECT RAISE(ABORT,'disk'); END;").unwrap();
+                assert!(mpesa_callback(State(db.clone()), Path("test".into()), Json(cb.clone())).await.is_err());
+                let c = db.lock().unwrap();
+                let status: String = c.query_row("SELECT status FROM mpesa_requests WHERE checkout_request_id='real'", [], |r| r.get(0)).unwrap();
+                assert_eq!(status, "pending");
+                c.execute_batch("DROP TRIGGER boom").unwrap();
+            }
             val(mpesa_callback(State(db.clone()), Path("test".into()), Json(cb)).await);
         }
+        assert_eq!(val(invoice(State(db.clone()), Path(b)).await)["paid_cents"], 100);
+
+        // No callback at all: the recheck records a confirmed payment exactly once.
+        db.lock().unwrap().execute_batch("DELETE FROM payments; UPDATE mpesa_requests SET status='pending';").unwrap();
+        let ids = |name: &str| -> i64 { db.lock().unwrap().query_row("SELECT id FROM mpesa_requests WHERE checkout_request_id=?1", [name], |r| r.get(0)).unwrap() };
+        let (fake, real) = (ids("fake"), ids("real"));
+        assert_eq!(val(mpesa_check(State(db.clone()), Path(fake)).await)["recorded"], false);
+        assert_eq!(val(mpesa_check(State(db.clone()), Path(real)).await)["recorded"], true);
+        assert_eq!(val(mpesa_check(State(db.clone()), Path(real)).await)["recorded"], false);
         assert_eq!(val(invoice(State(db.clone()), Path(b)).await)["paid_cents"], 100);
     }
 }
